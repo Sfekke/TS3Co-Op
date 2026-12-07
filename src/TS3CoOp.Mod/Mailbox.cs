@@ -11,8 +11,8 @@ namespace TS3CoOp
         // Static, so it lives as long as the game runs and isn't garbage collected.
         public static byte[] Buffer;
 
-        public const int Size = 160;
-        public const int Version = 4;
+        public const int Size = 176;
+        public const int Version = 5;
 
         public const int VersionOffset = 16;
         public const int CounterOffset = 20;
@@ -31,6 +31,12 @@ namespace TS3CoOp
 
         public const int TextOffset = 64;
         public const int MaxText = 96;
+
+        // What the host's game is doing, written by the bridge on a client. Seq is written last; 0 means "not following anyone".
+        public const int FollowSeqOffset = 160;
+        public const int FollowTicksLowOffset = 164;   // for clock correction later
+        public const int FollowTicksHighOffset = 168;
+        public const int FollowSpeedOffset = 172;
 
         public const int FlagClockPaused = 1;   // the player paused the clock
         public const int FlagGamePaused = 2;    // the game itself paused (a dialog, Edit Town, ...)

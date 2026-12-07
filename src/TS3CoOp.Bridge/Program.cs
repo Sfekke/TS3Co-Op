@@ -13,7 +13,7 @@ namespace TS3CoOp.Bridge
     {
         // Must match Mailbox.cs in the mod
         static readonly byte[] Marker = Encoding.ASCII.GetBytes("TS3COOP!MAILBOX1");
-        const int MailboxVersion = 4;
+        const int MailboxVersion = 5;
         const int VersionOffset = 16;
         const int CounterOffset = 20;
         const int CommandOffset = 24;
@@ -30,6 +30,10 @@ namespace TS3CoOp.Bridge
         const int MaxText = 96;
         const int FlagClockPaused = 1;
         const int FlagGamePaused = 2;
+        const int FollowSeqOffset = 160;      // what the host's game is doing, written by us for the mod
+        const int FollowTicksLowOffset = 164;
+        const int FollowTicksHighOffset = 168;
+        const int FollowSpeedOffset = 172;
 
         // Messages waiting to go into the game. The network thread adds them, the main loop delivers them.
         static readonly ConcurrentQueue<string> inbox = new ConcurrentQueue<string>();
@@ -79,6 +83,8 @@ namespace TS3CoOp.Bridge
             int session = 0;
             int lastSent = 0;   // the command number we last wrote into the mailbox
             int lastSeq = 0;    // the last game state we sent to the server
+            int followSeq = 0;  // goes up every time we tell the mod what to follow
+            HostState? lastFollowed = null;   // the last host state we passed on
             while (true)
             {
                 // Re-read the mailbox. If the marker is gone, the world was reloaded, so search again.
@@ -113,6 +119,16 @@ namespace TS3CoOp.Bridge
 
                 string status = "Me: " + FormatTicks(ticks) + " " + SpeedName(speed) + Paused(flags);
                 HostState? host = hostState;
+
+                // On a client, pass every new host state to the mod, so our game follows the host.
+                // ReferenceEquals: every message is a new object, so even an identical state gets sent again.
+                // That way, if a player unpauses on their own, the host's pause wins again within half a second.
+                if (!isHost && host != null && !ReferenceEquals(host, lastFollowed))
+                {
+                    lastFollowed = host;
+                    followSeq++;
+                    SendFollow(game, address, host.Ticks, host.Speed, followSeq);
+                }
                 if (host != null) status += "  Host: " + FormatTicks(host.Ticks) + " " + SpeedName(host.Speed) + Paused(host.Flags);
                 Console.Write("\r" + status + "  #" + seq + "      ");
                 // Deliver the next waiting message, but only once the mod has shown the previous one.
@@ -122,13 +138,24 @@ namespace TS3CoOp.Bridge
                     SendMessage(game, address, line, lastSent);
                 }
 
-                // Press M to chat
-                if (Console.KeyAvailable && Console.ReadKey(true).Key == ConsoleKey.M)
+                // M to chat. 0-3 is a test: pretend the host switched to pause, 1x, 3x or 10x.
+                if (Console.KeyAvailable)
                 {
-                    Console.Write("\nMessage: ");
-                    string text = Console.ReadLine() ?? "";
-                    if (net != null) Protocol.Write(net, MessageType.Chat, text);   // to everyone else
-                    else inbox.Enqueue(text);                                       // offline: into our own game
+                    ConsoleKeyInfo key = Console.ReadKey(true);
+                    if (key.Key == ConsoleKey.M)
+                    {
+                        Console.Write("\nMessage: ");
+                        string text = Console.ReadLine() ?? "";
+                        if (net != null) Protocol.Write(net, MessageType.Chat, text);   // to everyone else
+                        else inbox.Enqueue(text);                                       // offline: into our own game
+                    }
+                    else if (key.KeyChar >= '0' && key.KeyChar <= '3')
+                    {
+                        int testSpeed = key.KeyChar - '0';
+                        followSeq++;
+                        SendFollow(game, address, ticks, testSpeed, followSeq);
+                        Console.WriteLine("\nTest: following " + SpeedName(testSpeed));
+                    }
                 }
                 Thread.Sleep(500);
             }
@@ -228,7 +255,16 @@ namespace TS3CoOp.Bridge
             Write(game, address + CommandOffset, BitConverter.GetBytes(command));
         }
 
-                // 37.5 game ticks make one sim minute.
+        // 37.5 game ticks make one sim minute.
+        // Tells the mod what the host's game is doing. Seq last, so the mod never acts on half an update.
+        static void SendFollow(IntPtr game, long address, long ticks, int speed, int seq)
+        {
+            Write(game, address + FollowTicksLowOffset, BitConverter.GetBytes((int)(ticks & 0xFFFFFFFF)));
+            Write(game, address + FollowTicksHighOffset, BitConverter.GetBytes((int)(ticks >> 32)));
+            Write(game, address + FollowSpeedOffset, BitConverter.GetBytes(speed));
+            Write(game, address + FollowSeqOffset, BitConverter.GetBytes(seq));
+        }
+
         static string FormatTicks(long ticks)
         {
             long minutes = (long)(ticks / 37.5);
