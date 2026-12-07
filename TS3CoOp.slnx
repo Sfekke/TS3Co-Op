@@ -1,5 +1,5 @@
 <Solution>
   <Project Path="src/TS3CoOp.Mod/TS3CoOp.Mod.csproj" Id="993822b3-1f04-4eb9-a183-0e463f2bdcb7" />
   <Project Path="tools/TS3CoOp.Packer/TS3CoOp.Packer.csproj" Id="5a9d2cf3-7e06-482e-bff7-8e0d3c8e447b" />
-  <Project Path="TS3CoOp.Bridge/TS3CoOp.Bridge.csproj" Id="0dabeb1b-4af9-4f5c-bb53-2bdd2f584a68" />
+  <Project Path="src/TS3CoOp.Bridge/TS3CoOp.Bridge.csproj" Id="0dabeb1b-4af9-4f5c-bb53-2bdd2f584a68" />
 </Solution>
