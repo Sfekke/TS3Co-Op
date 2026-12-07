@@ -17,10 +17,12 @@ Free and open source under **GPLv3**. This mod will never be paywalled.
 ## A note on AI usage
 
 This project is built with AI assistance, used for research, explaining Sims 3 file formats 
-to someone used to Sims 2 modding and mainly suggesting code/networking layer hardening for the netcode.
-
-I do not hide this and will make no attempt to hide this in the future either.
-I write, review and test most of the code myself despite this. As with any open source project, if something looks off: please open an issue.
+to someone used to Sims 2 modding and mainly suggesting code/networking layer hardening for the netcode. 
+ 
+I do not hide this and will make no attempt to hide this in the future either. 
+I write, review and test most of the code myself despite this. 
+ 
+As with any open source project, if something looks off: please open an issue. 
 Art assets, GUI design, architectural design are all human made.
 
 ## Repo layout
