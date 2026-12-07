@@ -1,0 +1,11 @@
+<Project>
+  <!-- Shared settings for every project in the repo. -->
+  <PropertyGroup>
+    <TS3CoOpRoot>$(MSBuildThisFileDirectory)</TS3CoOpRoot>
+    <TS3RefDir>$(TS3CoOpRoot)ref\</TS3RefDir>
+  </PropertyGroup>
+
+  <!-- Per-machine paths (game folder, Mods folder). Not committed. -->
+  <Import Project="$(MSBuildThisFileDirectory)Local.props"
+          Condition="Exists('$(MSBuildThisFileDirectory)Local.props')" />
+</Project>

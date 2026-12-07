@@ -1,2 +1,4 @@
-# TS3Co-Op
-The Sims 3 Co-Op
+# TS3Co-Op readme
+
+Architecture, protocol and setup notes go herelater..
+

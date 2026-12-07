@@ -1,0 +1,7 @@
+<Project>
+  <!-- Copy this file to Local.props and adjust the paths for your machine. -->
+  <PropertyGroup>
+    <TS3GameBin>D:\Steam\steamapps\common\The Sims 3\Game\Bin</TS3GameBin>
+    <TS3ModsPackages>C:\Users\Sven\Documents\Electronic Arts\The Sims 3\Mods\Packages</TS3ModsPackages>
+  </PropertyGroup>
+</Project>
