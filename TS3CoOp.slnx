@@ -1,5 +1,8 @@
 <Solution>
+  <Project Path="src/TS3CoOp.Launcher/TS3CoOp.Launcher.csproj" Id="c4faa289-2e63-46bf-b588-3dfda83cbca3" />
   <Project Path="src/TS3CoOp.Mod/TS3CoOp.Mod.csproj" Id="993822b3-1f04-4eb9-a183-0e463f2bdcb7" />
+  <Project Path="src/TS3CoOp.Net/TS3CoOp.Net.csproj" Id="085bba2b-1377-4a65-8893-61530627fce2" />
+  <Project Path="src/TS3CoOp.Server/TS3CoOp.Server.csproj" Id="929e5901-2557-4319-8e99-fcdf4ad40ed4" />
   <Project Path="tools/TS3CoOp.Packer/TS3CoOp.Packer.csproj" Id="5a9d2cf3-7e06-482e-bff7-8e0d3c8e447b" />
   <Project Path="src/TS3CoOp.Bridge/TS3CoOp.Bridge.csproj" Id="0dabeb1b-4af9-4f5c-bb53-2bdd2f584a68" />
 </Solution>

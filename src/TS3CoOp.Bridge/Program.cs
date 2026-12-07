@@ -1,8 +1,11 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using TS3CoOp.Net;
 
 namespace TS3CoOp.Bridge
 {
@@ -16,26 +19,40 @@ namespace TS3CoOp.Bridge
         const int CommandOffset = 24;
         const int LengthOffset = 28;
         const int SessionOffset = 32;
-        const int HeaderSize = 36;   // everything up to and including the session ID
+        const int AckOffset = 36;     // the mod writes the last command it showed here
+        const int HeaderSize = 40;    // everything up to and including the ack
         const int TextOffset = 64;
         const int MaxText = 96;
 
+        // Messages waiting to go into the game. The network thread adds them, the main loop delivers them.
+        static readonly ConcurrentQueue<string> inbox = new ConcurrentQueue<string>();
+
         static void Main(string[] args)
         {
+            string? server = GetArg(args, "--server");   // "host" or "host:port"; leave it out to play offline
+            string name = GetArg(args, "--name") ?? Environment.UserName;
+
+            NetworkStream? net = null;
+            if (server != null)
+            {
+                net = Connect(server, name);
+                if (net == null) return;
+            }
+
             // Every process the game could be running as. The right one is whichever has our mailbox.
             string[] names = { "TS3W", "TS3", "Sims3Launcher" };
 
             IntPtr game = IntPtr.Zero;
             long address = 0;
-            foreach (string name in names)
+            foreach (string processName in names)
             {
-                foreach (Process p in Process.GetProcessesByName(name))
+                foreach (Process p in Process.GetProcessesByName(processName))
                 {
                     IntPtr handle = Win32.OpenProcess(Win32.PROCESS_QUERY_INFORMATION | Win32.PROCESS_VM_READ
                         | Win32.PROCESS_VM_WRITE | Win32.PROCESS_VM_OPERATION, false, p.Id);
                     if (handle == IntPtr.Zero) continue;   // can't open this one, try the next
 
-                    Console.WriteLine("Checking " + name + ".exe (pid " + p.Id + ")...");
+                    Console.WriteLine("Checking " + processName + ".exe (pid " + p.Id + ")...");
                     address = FindMailbox(handle);
                     if (address != 0) { game = handle; break; }
                     Win32.CloseHandle(handle);             // no mailbox in here, let it go
@@ -44,13 +61,13 @@ namespace TS3CoOp.Bridge
             }
 
             if (game == IntPtr.Zero) { Console.WriteLine("No running game with a mailbox found. Is a save loaded?"); return; }
-            Console.WriteLine("Mailbox at 0x" + address.ToString("X8") + ". Press M to send a message (Ctrl+C to stop):");
+            Console.WriteLine("Mailbox at 0x" + address.ToString("X8") + ". Press M to chat (Ctrl+C to stop):");
 
             byte[] box = new byte[HeaderSize];
             int session = 0;
+            int lastSent = 0;   // the command number we last wrote into the mailbox
             while (true)
             {
-                // Re-read the mailbox. If the marker is gone, the world was reloaded, so search again.
                 // Re-read the mailbox. If the marker is gone, the world was reloaded, so search again.
                 if (!Read(game, address, box) || !StartsWithMarker(box, 0))
                 {
@@ -64,19 +81,75 @@ namespace TS3CoOp.Bridge
                 if (current != session)
                 {
                     session = current;
+                    lastSent = BitConverter.ToInt32(box, CommandOffset);   // a new mailbox starts its own count
                     Console.WriteLine("\nSession " + session.ToString("X8") + " (new world load)");
                 }
                 Console.Write("\rCounter: " + BitConverter.ToInt32(box, CounterOffset) + "      ");
 
-                // Press M to type a message for the game
+                // Deliver the next waiting message, but only once the mod has shown the previous one.
+                if (BitConverter.ToInt32(box, AckOffset) == lastSent && inbox.TryDequeue(out string? line))
+                {
+                    lastSent++;
+                    SendMessage(game, address, line, lastSent);
+                }
+
+                // Press M to chat
                 if (Console.KeyAvailable && Console.ReadKey(true).Key == ConsoleKey.M)
                 {
                     Console.Write("\nMessage: ");
                     string text = Console.ReadLine() ?? "";
-                    SendMessage(game, address, text, BitConverter.ToInt32(box, CommandOffset));
+                    if (net != null) Protocol.Write(net, MessageType.Chat, text);   // to everyone else
+                    else inbox.Enqueue(text);                                       // offline: into our own game
                 }
                 Thread.Sleep(500);
             }
+        }
+
+        // Connects to the server and says hello. Returns null if it can't connect.
+        static NetworkStream? Connect(string server, string name)
+        {
+            string host = server;
+            int port = Protocol.DefaultPort;
+            int colon = server.LastIndexOf(':');
+            if (colon > 0 && int.TryParse(server.Substring(colon + 1), out int parsed))
+            {
+                host = server.Substring(0, colon);
+                port = parsed;
+            }
+
+            try
+            {
+                TcpClient tcp = new TcpClient(host, port);
+                NetworkStream stream = tcp.GetStream();
+                Protocol.Write(stream, MessageType.Hello, name);
+                Console.WriteLine("Connected to " + host + ":" + port + " as " + name);
+                new Thread(() => Listen(stream)) { IsBackground = true }.Start();
+                return stream;
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine("Can't connect to " + server + ": " + e.Message);
+                return null;
+            }
+        }
+
+        // Runs on its own thread: everything the server sends goes into the queue for the game.
+        static void Listen(NetworkStream stream)
+        {
+            try
+            {
+                while (Protocol.TryRead(stream, out MessageType type, out string text))
+                {
+                    if (type != MessageType.Chat) continue;
+                    Console.WriteLine("\n" + text);
+                    inbox.Enqueue(text);
+                }
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine("\nConnection error: " + e.Message);
+            }
+            Console.WriteLine("\nDisconnected from the server.");
         }
 
         // Walk through the game's memory one region at a time and search the readable ones.
@@ -109,14 +182,14 @@ namespace TS3CoOp.Bridge
         }
 
         // Text first, then the length, then the command number last, so the mod never sees half a message.
-        static void SendMessage(IntPtr game, long address, string text, int lastCommand)
+        static void SendMessage(IntPtr game, long address, string text, int command)
         {
-            byte[] bytes = Encoding.ASCII.GetBytes(text);
+            byte[] bytes = Encoding.ASCII.GetBytes(text);   // the mailbox is ASCII, so letters like å become ?
             if (bytes.Length > MaxText) Array.Resize(ref bytes, MaxText);
 
             Write(game, address + TextOffset, bytes);
             Write(game, address + LengthOffset, BitConverter.GetBytes(bytes.Length));
-            Write(game, address + CommandOffset, BitConverter.GetBytes(lastCommand + 1));
+            Write(game, address + CommandOffset, BitConverter.GetBytes(command));
         }
 
         static bool StartsWithMarker(byte[] data, int at)
@@ -137,6 +210,14 @@ namespace TS3CoOp.Bridge
         {
             IntPtr written;
             return Win32.WriteProcessMemory(game, (IntPtr)address, data, (IntPtr)data.Length, out written);
+        }
+
+        // Finds "--name value" in the arguments, or null if it isn't there.
+        static string? GetArg(string[] args, string name)
+        {
+            for (int i = 0; i < args.Length - 1; i++)
+                if (args[i] == name) return args[i + 1];
+            return null;
         }
     }
 }

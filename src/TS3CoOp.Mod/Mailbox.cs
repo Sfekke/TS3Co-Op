@@ -19,7 +19,8 @@ namespace TS3CoOp
         public const int CommandOffset = 24;
         public const int LengthOffset = 28;
         public const int SessionOffset = 32;
-        // 36-63 reserved for later header fields
+        public const int AckOffset = 36;       // the last command we showed, so the bridge knows it can send the next one
+        // 40-63 reserved for later header fields
         public const int TextOffset = 64;
         public const int MaxText = 96;
 

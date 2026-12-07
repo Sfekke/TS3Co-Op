@@ -38,32 +38,44 @@ namespace TS3CoOp
             }
             catch (Exception ex)
             {
-                StyledNotification.Show(new StyledNotification.Format("TS3Co-Op error: " + ex.Message,
-                    StyledNotification.NotificationStyle.kSystemMessage));
+                ShowError(ex);
             }
         }
 
         private static void Tick()
         {
-            sCounter++;
-            Mailbox.WriteInt(Mailbox.CounterOffset, sCounter);
-
-            // Has the bridge left us a new message?
-            int command = Mailbox.ReadInt(Mailbox.CommandOffset);
-            if (command != sLastCommand)
+            try
             {
-                sLastCommand = command;
-                int length = Mailbox.ReadInt(Mailbox.LengthOffset);
-                if (length < 0 || length > Mailbox.MaxText) length = 0;   // never trust what comes in from outside
-                StyledNotification.Show(new StyledNotification.Format("Bridge: " + Mailbox.ReadText(length),
-                    StyledNotification.NotificationStyle.kSystemMessage));
+                sCounter++;
+                Mailbox.WriteInt(Mailbox.CounterOffset, sCounter);
+
+                // Has the bridge left us a new message?
+                int command = Mailbox.ReadInt(Mailbox.CommandOffset);
+                if (command != sLastCommand)
+                {
+                    sLastCommand = command;
+                    int length = Mailbox.ReadInt(Mailbox.LengthOffset);
+                    if (length < 0 || length > Mailbox.MaxText) length = 0;   // never trust what comes in from outside
+                    StyledNotification.Show(new StyledNotification.Format(Mailbox.ReadText(length),
+                        StyledNotification.NotificationStyle.kSystemMessage));
+                    Mailbox.WriteInt(Mailbox.AckOffset, command);   // tell the bridge we're ready for the next one
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowError(ex);
             }
         }
 
         private static void ShowHello()
         {
-            StyledNotification.Show(new StyledNotification.Format(
-                "TS3Co-Op loaded! v2",
+            StyledNotification.Show(new StyledNotification.Format("TS3Co-Op is running!",
+                StyledNotification.NotificationStyle.kSystemMessage));
+        }
+
+        private static void ShowError(Exception ex)
+        {
+            StyledNotification.Show(new StyledNotification.Format("TS3Co-Op error: " + ex.Message,
                 StyledNotification.NotificationStyle.kSystemMessage));
         }
     }
