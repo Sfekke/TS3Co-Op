@@ -38,19 +38,19 @@
 
 # |---|---|
 
-# | "src/TS3CoOp.Mod/" | The script mod itself (.NET 2.0 class library, loaded by the game) |
+# | `src/TS3CoOp.Mod/` | The script mod itself (.NET 2.0 class library, loaded by the game) |
 
-# | "src/TS3CoOp.Mod/Tuning/" | Tuning XML |
+# | `src/TS3CoOp.Mod/Tuning/` | Tuning XML |
 
-# | "tools/TS3CoOp.Packer/" | Turns the built DLL into "TS3CoOp.package" (easy troubleshooting, no need for S3PE once setup) |
+# | `tools/TS3CoOp.Packer/` | Turns the built DLL into `TS3CoOp.package` (easy troubleshooting, no need for S3PE once setup) |
 
-# | "ref/" | The game's own DLLs to compile against. \*\*Not committed\*\*, you extract them yourself (see below) |
+# | `ref/` | The game's own DLLs to compile against. \*\*Not committed\*\*, you extract them yourself (see below) |
 
-# | "Directory.Build.props" | Shared build settings for every project, loads "Local.props" |
+# | `Directory.Build.props` | Shared build settings for every project, loads `Local.props` |
 
-# | "Local.props.example" | Template for your machine-specific paths |
+# | `Local.props.example` | Template for your machine-specific paths |
 
-# | "docs/" | Design notes |
+# | `docs/` | Design notes |
 
 # 
 
@@ -68,7 +68,7 @@
 
 # \- \*\*The Sims 3\*\* (any edition; Steam, EA App, discs all work)
 
-# \- \*\*Visual Studio 2022 Community\*\* (17.13 or newer, for ".slnx" support) with the \*\*.NET desktop development\*\* workload. This includes the .NET 8 SDK the packer uses.
+# \- \*\*Visual Studio 2022 Community\*\* (17.13 or newer, for `.slnx` support) with the \*\*.NET desktop development\*\* workload. This includes the .NET 8 SDK the packer uses.
 
 # \- \*\*.NET Framework 3.5\*\* It provides the reference assemblies for targeting .NET v2.0.
 
@@ -84,21 +84,23 @@
 
 # The mod compiles against the game's own script assemblies.
 
+# 
+
 # They're EA's files, so they're \*\*not in this repo\*\*; you take them from your own install that you legally obtained.
+
+# 
 
 # Neither I or anyone else working on this project claims to be associated with EA/Maxis in any way, shape or form.
 
 # 
 
-# 
-
-# 1\. Go to your game's "Game\\Bin" folder (Steam : "C:\\Program Files (x86)\\Steam\\steamapps\\common\\The Sims 3\\Game\\Bin" EA : "C:\\Program Files\\EA Games\\The Sims 3\\Game\\Bin).
+# 1\. Go to your game's `Game\\Bin` folder (Steam: `C:\\Program Files (x86)\\Steam\\steamapps\\common\\The Sims 3\\Game\\Bin`, EA: `C:\\Program Files\\EA Games\\The Sims 3\\Game\\Bin`).
 
 # 2\. Copy each package below to separate folder. 
 
 # 3\. Open them in S3PE. For each `S3SA` entry, select it and use \*\*Grid -> Assembly -> Export\*\*, then save it under the assembly's name.
 
-# 4\. Put all 10 DLLs directly in "ref/".
+# 4\. Put all 10 DLLs directly in `ref/`.
 
 # 
 
@@ -106,11 +108,11 @@
 
 # |---|---|
 
-# | "simcore.package" | "mscorlib.dll", "System.dll", "System.Xml.dll" |
+# | `simcore.package` | `mscorlib.dll`, `System.dll`, `System.Xml.dll` |
 
-# | "scripts.package" | "ScriptCore.dll", "SimIFace.dll", "Sims3Metadata.dll" |
+# | `scripts.package` | `ScriptCore.dll`, `SimIFace.dll`, `Sims3Metadata.dll` |
 
-# | "gameplay.package" | "Sims3GameplaySystems.dll", "Sims3GameplayObjects.dll", "Sims3StoreObjects.dll", "UI.dll" |
+# | `gameplay.package` | `Sims3GameplaySystems.dll`, `Sims3GameplayObjects.dll`, `Sims3StoreObjects.dll`, `UI.dll` |
 
 # 
 
@@ -118,15 +120,15 @@
 
 # 
 
-# \### 3. Set up "Local.props"
+# \### 3. Set up `Local.props`
 
 # 
 
-# "Local.props" holds paths that are different on every PC. It's in ".gitignore", so it never gets committed.
+# `Local.props` holds paths that are different on every PC. It's in `.gitignore`, so it never gets committed.
 
 # 
 
-# 1\. Copy "Local.props.example" to "Local.props" in the repo root.
+# 1\. Copy `Local.props.example` to `Local.props` in the repo root.
 
 # 2\. Fill in your paths:
 
