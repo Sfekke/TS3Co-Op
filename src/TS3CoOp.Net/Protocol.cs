@@ -4,31 +4,59 @@ using System.Text;
 
 namespace TS3CoOp.Net
 {
-    public enum MessageType : byte { Hello = 1, Chat = 2 }
+    public enum MessageType : byte
+    {
+        Hello = 1,
+        Chat = 2,
+        SaveRequest = 3,   // client to server: please send me the world
+        SaveBegin = 4,     // server to client: the size of the zipped save in bytes, as text ("0" = no save)
+        SaveChunk = 5,     // server to client: the next piece of the zipped save
+        SaveEnd = 6        // server to client: that was all of it
+    }
 
     // Every message on the wire: [length: int32][type: byte][payload]. The length counts type + payload.
     public static class Protocol
     {
         public const int DefaultPort = 41300;
-        public const int MaxMessageSize = 4096;   // anything bigger is a broken or hostile client
+        public const int MaxMessageSize = 65536;   // 64 KB: room for a save piece, anything bigger is broken or hostile
+        public const int ChunkSize = 32768;        // how much of the save goes into one message
+        public const long MaxSaveSize = 1024L * 1024 * 1024;   // 1 GB, far bigger than any real save
         public const int MaxNameLength = 32;
-        public const int MaxChatLength = 96;      // fits the mailbox text space
+        public const int MaxChatLength = 96;       // fits the mailbox text space
 
         public static void Write(Stream stream, MessageType type, string text)
         {
             byte[] payload = Encoding.UTF8.GetBytes(text);
-            byte[] frame = new byte[4 + 1 + payload.Length];
-            BitConverter.GetBytes(1 + payload.Length).CopyTo(frame, 0);
+            Write(stream, type, payload, payload.Length);
+        }
+
+        // Sends the first "count" bytes of payload.
+        public static void Write(Stream stream, MessageType type, byte[] payload, int count)
+        {
+            if (count < 0 || count > payload.Length || 1 + count > MaxMessageSize)
+                throw new ArgumentException("Message too big: " + count + " bytes");
+
+            byte[] frame = new byte[4 + 1 + count];
+            BitConverter.GetBytes(1 + count).CopyTo(frame, 0);
             frame[4] = (byte)type;
-            payload.CopyTo(frame, 5);
+            Array.Copy(payload, 0, frame, 5, count);
             stream.Write(frame, 0, frame.Length);
         }
 
-        // Returns false when the other side closed the connection. Throws on anything malformed.
+        // Text version: returns false when the other side closed the connection. Throws on anything malformed.
         public static bool TryRead(Stream stream, out MessageType type, out string text)
         {
-            type = 0;
             text = "";
+            if (!TryRead(stream, out type, out byte[] payload)) return false;
+            text = Encoding.UTF8.GetString(payload);
+            return true;
+        }
+
+        // Byte version: the same, but gives you the raw payload.
+        public static bool TryRead(Stream stream, out MessageType type, out byte[] payload)
+        {
+            type = 0;
+            payload = Array.Empty<byte>();
 
             byte[] header = new byte[4];
             if (!ReadExactly(stream, header)) return false;
@@ -41,7 +69,8 @@ namespace TS3CoOp.Net
             if (!ReadExactly(stream, body)) return false;
 
             type = (MessageType)body[0];
-            text = Encoding.UTF8.GetString(body, 1, length - 1);
+            payload = new byte[length - 1];
+            Array.Copy(body, 1, payload, 0, length - 1);
             return true;
         }
 
