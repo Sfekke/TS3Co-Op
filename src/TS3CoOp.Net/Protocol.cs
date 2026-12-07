@@ -11,7 +11,8 @@ namespace TS3CoOp.Net
         SaveRequest = 3,   // client to server: please send me the world
         SaveBegin = 4,     // server to client: the size of the zipped save in bytes, as text ("0" = no save)
         SaveChunk = 5,     // server to client: the next piece of the zipped save
-        SaveEnd = 6        // server to client: that was all of it
+        SaveEnd = 6,       // server to client: that was all of it
+        State = 7          // host to server to clients: ticks (8 bytes), speed (1 byte), flags (1 byte)
     }
 
     // Every message on the wire: [length: int32][type: byte][payload]. The length counts type + payload.
@@ -72,6 +73,28 @@ namespace TS3CoOp.Net
             payload = new byte[length - 1];
             Array.Copy(body, 1, payload, 0, length - 1);
             return true;
+        }
+
+        public const int StateSize = 10;
+
+        public static void WriteState(Stream stream, long ticks, int speed, int flags)
+        {
+            byte[] payload = new byte[StateSize];
+            BitConverter.GetBytes(ticks).CopyTo(payload, 0);
+            payload[8] = (byte)speed;
+            payload[9] = (byte)flags;
+            Write(stream, MessageType.State, payload, payload.Length);
+        }
+
+        // False for anything that isn't a sane state, so a broken or hostile sender can't push garbage.
+        public static bool TryParseState(byte[] payload, out long ticks, out int speed, out int flags)
+        {
+            ticks = 0; speed = 0; flags = 0;
+            if (payload.Length != StateSize) return false;
+            ticks = BitConverter.ToInt64(payload, 0);
+            speed = payload[8];
+            flags = payload[9];
+            return ticks >= 0 && speed <= 4;
         }
 
         // TCP may deliver a message in pieces, so keep reading until we have all of it.

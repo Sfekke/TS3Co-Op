@@ -17,6 +17,7 @@ namespace TS3CoOp.Server
             public TcpClient Tcp = null!;
             public NetworkStream Stream = null!;
             public string Name = "?";
+            public bool IsLocal;   // connected from this PC, so it's the host's own bridge
         }
 
         static readonly List<Client> clients = new List<Client>();
@@ -60,7 +61,15 @@ namespace TS3CoOp.Server
         // Runs on its own thread for each connected player.
         static void Serve(Client client)
         {
-            string from = client.Tcp.Client.RemoteEndPoint?.ToString() ?? "?";
+            IPEndPoint? endPoint = client.Tcp.Client.RemoteEndPoint as IPEndPoint;
+            string from = endPoint?.ToString() ?? "?";
+            // For now the host plays on the PC that runs the server, so only a bridge on this PC may send the game state.
+            if (endPoint != null)
+            {
+                // Because of DualMode, IPv4 addresses arrive dressed up as IPv6 (::ffff:127.0.0.1), so unwrap them first.
+                IPAddress address = endPoint.Address.IsIPv4MappedToIPv6 ? endPoint.Address.MapToIPv4() : endPoint.Address;
+                client.IsLocal = IPAddress.IsLoopback(address);
+            }
             try
             {
                 if (!Protocol.TryRead(client.Stream, out MessageType type, out string name)) return;
@@ -76,21 +85,30 @@ namespace TS3CoOp.Server
                 // Everyone else has to start with Hello and a name, otherwise we hang up.
                 if (type != MessageType.Hello) return;
 
+                client.Name = Clean(name, Protocol.MaxNameLength);
+                if (client.Name.Length == 0) return;   // an empty name after cleaning means junk, so hang up
+
                 lock (clientsLock) clients.Add(client);
                 Console.WriteLine(client.Name + " joined from " + from);
                 Broadcast(client, client.Name + " joined");
 
-                while (Protocol.TryRead(client.Stream, out type, out string text))
+                while (Protocol.TryRead(client.Stream, out type, out byte[] payload))
                 {
                     if (type == MessageType.Chat)
                     {
-                        string line = client.Name + ": " + Clean(text, Protocol.MaxChatLength);
+                        string line = client.Name + ": " + Clean(Encoding.UTF8.GetString(payload), Protocol.MaxChatLength);
                         Console.WriteLine(line);
                         Broadcast(client, line);
                     }
                     else if (type == MessageType.SaveRequest)
                     {
                         SendSave(client);
+                    }
+                    else if (type == MessageType.State)
+                    {
+                        // Only the host's own bridge decides the time, and only sane values get passed on.
+                        if (client.IsLocal && Protocol.TryParseState(payload, out _, out _, out _))
+                            Relay(client, MessageType.State, payload);
                     }
                     // anything we don't know gets ignored
                 }
@@ -152,6 +170,19 @@ namespace TS3CoOp.Server
                     }
                 }
                 return ms.ToArray();
+            }
+        }
+
+        // Passes a message on to everyone except the sender, exactly as it came in.
+        static void Relay(Client sender, MessageType type, byte[] payload)
+        {
+            Client[] targets;
+            lock (clientsLock) targets = clients.ToArray();
+            foreach (Client c in targets)
+            {
+                if (c == sender) continue;
+                try { lock (c) Protocol.Write(c.Stream, type, payload, payload.Length); }
+                catch { /* that player is gone, their own thread cleans up */ }
             }
         }
 

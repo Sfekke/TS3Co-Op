@@ -34,10 +34,15 @@ namespace TS3CoOp.Bridge
         // Messages waiting to go into the game. The network thread adds them, the main loop delivers them.
         static readonly ConcurrentQueue<string> inbox = new ConcurrentQueue<string>();
 
+        // The last state the host sent us. The network thread swaps in a whole new one, so we never see half an update.
+        record HostState(long Ticks, int Speed, int Flags);
+        static volatile HostState? hostState;
+
         static void Main(string[] args)
         {
             string? server = GetArg(args, "--server");   // "host" or "host:port"; leave it out to play offline
             string name = GetArg(args, "--name") ?? Environment.UserName;
+            bool isHost = Array.IndexOf(args, "--host") >= 0;   // this game is the one everyone else follows
 
             NetworkStream? net = null;
             if (server != null)
@@ -73,6 +78,7 @@ namespace TS3CoOp.Bridge
             byte[] box = new byte[HeaderSize];
             int session = 0;
             int lastSent = 0;   // the command number we last wrote into the mailbox
+            int lastSeq = 0;    // the last game state we sent to the server
             while (true)
             {
                 // Re-read the mailbox. If the marker is gone, the world was reloaded, so search again.
@@ -93,13 +99,22 @@ namespace TS3CoOp.Bridge
                 }
                 // The game's state: the time is split over two ints, low half first.
                 long ticks = (long)BitConverter.ToUInt32(box, TicksLowOffset) | ((long)BitConverter.ToInt32(box, TicksHighOffset) << 32);
+                int speed = BitConverter.ToInt32(box, SpeedOffset);
                 int flags = BitConverter.ToInt32(box, FlagsOffset);
-                string paused = (flags & FlagClockPaused) != 0 ? " paused" : "";
-                if ((flags & FlagGamePaused) != 0) paused += " (game paused)";
-                Console.Write("\rCounter: " + BitConverter.ToInt32(box, CounterOffset)
-                    + "  Clock: " + FormatTicks(ticks)
-                    + "  Speed: " + SpeedName(BitConverter.ToInt32(box, SpeedOffset)) + paused
-                    + "  #" + BitConverter.ToInt32(box, StateSeqOffset) + "      ");
+                int seq = BitConverter.ToInt32(box, StateSeqOffset);
+
+                // The host sends every new state. Seq 0 means the mod hasn't written one yet.
+                if (isHost && net != null && seq != 0 && seq != lastSeq)
+                {
+                    lastSeq = seq;
+                    try { Protocol.WriteState(net, ticks, speed, flags); }
+                    catch (Exception e) { Console.WriteLine("\nCan't send the state: " + e.Message); net = null; }
+                }
+
+                string status = "Me: " + FormatTicks(ticks) + " " + SpeedName(speed) + Paused(flags);
+                HostState? host = hostState;
+                if (host != null) status += "  Host: " + FormatTicks(host.Ticks) + " " + SpeedName(host.Speed) + Paused(host.Flags);
+                Console.Write("\r" + status + "  #" + seq + "      ");
                 // Deliver the next waiting message, but only once the mod has shown the previous one.
                 if (BitConverter.ToInt32(box, AckOffset) == lastSent && inbox.TryDequeue(out string? line))
                 {
@@ -152,11 +167,18 @@ namespace TS3CoOp.Bridge
         {
             try
             {
-                while (Protocol.TryRead(stream, out MessageType type, out string text))
+                while (Protocol.TryRead(stream, out MessageType type, out byte[] payload))
                 {
-                    if (type != MessageType.Chat) continue;
-                    Console.WriteLine("\n" + text);
-                    inbox.Enqueue(text);
+                    if (type == MessageType.Chat)
+                    {
+                        string text = Encoding.UTF8.GetString(payload);
+                        Console.WriteLine("\n" + text);
+                        inbox.Enqueue(text);
+                    }
+                    else if (type == MessageType.State && Protocol.TryParseState(payload, out long ticks, out int speed, out int flags))
+                    {
+                        hostState = new HostState(ticks, speed, flags);
+                    }
                 }
             }
             catch (Exception e)
@@ -211,6 +233,13 @@ namespace TS3CoOp.Bridge
         {
             long minutes = (long)(ticks / 37.5);
             return "day " + (minutes / 1440) + " " + (minutes / 60 % 24).ToString("00") + ":" + (minutes % 60).ToString("00");
+        }
+
+        static string Paused(int flags)
+        {
+            string text = (flags & FlagClockPaused) != 0 ? " paused" : "";
+            if ((flags & FlagGamePaused) != 0) text += " (game paused)";
+            return text;
         }
 
         static string SpeedName(int speed)
