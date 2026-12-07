@@ -13,16 +13,23 @@ namespace TS3CoOp.Bridge
     {
         // Must match Mailbox.cs in the mod
         static readonly byte[] Marker = Encoding.ASCII.GetBytes("TS3COOP!MAILBOX1");
-        const int MailboxVersion = 3;
+        const int MailboxVersion = 4;
         const int VersionOffset = 16;
         const int CounterOffset = 20;
         const int CommandOffset = 24;
         const int LengthOffset = 28;
         const int SessionOffset = 32;
-        const int AckOffset = 36;     // the mod writes the last command it showed here
-        const int HeaderSize = 40;    // everything up to and including the ack
+        const int AckOffset = 36;         // the mod writes the last command it showed here
+        const int StateSeqOffset = 40;    // game state, written by the mod
+        const int TicksLowOffset = 44;
+        const int TicksHighOffset = 48;
+        const int SpeedOffset = 52;
+        const int FlagsOffset = 56;
+        const int HeaderSize = 64;        // everything before the text
         const int TextOffset = 64;
         const int MaxText = 96;
+        const int FlagClockPaused = 1;
+        const int FlagGamePaused = 2;
 
         // Messages waiting to go into the game. The network thread adds them, the main loop delivers them.
         static readonly ConcurrentQueue<string> inbox = new ConcurrentQueue<string>();
@@ -84,8 +91,15 @@ namespace TS3CoOp.Bridge
                     lastSent = BitConverter.ToInt32(box, CommandOffset);   // a new mailbox starts its own count
                     Console.WriteLine("\nSession " + session.ToString("X8") + " (new world load)");
                 }
-                Console.Write("\rCounter: " + BitConverter.ToInt32(box, CounterOffset) + "      ");
-
+                // The game's state: the time is split over two ints, low half first.
+                long ticks = (long)BitConverter.ToUInt32(box, TicksLowOffset) | ((long)BitConverter.ToInt32(box, TicksHighOffset) << 32);
+                int flags = BitConverter.ToInt32(box, FlagsOffset);
+                string paused = (flags & FlagClockPaused) != 0 ? " paused" : "";
+                if ((flags & FlagGamePaused) != 0) paused += " (game paused)";
+                Console.Write("\rCounter: " + BitConverter.ToInt32(box, CounterOffset)
+                    + "  Clock: " + FormatTicks(ticks)
+                    + "  Speed: " + SpeedName(BitConverter.ToInt32(box, SpeedOffset)) + paused
+                    + "  #" + BitConverter.ToInt32(box, StateSeqOffset) + "      ");
                 // Deliver the next waiting message, but only once the mod has shown the previous one.
                 if (BitConverter.ToInt32(box, AckOffset) == lastSent && inbox.TryDequeue(out string? line))
                 {
@@ -192,6 +206,18 @@ namespace TS3CoOp.Bridge
             Write(game, address + CommandOffset, BitConverter.GetBytes(command));
         }
 
+                // 37.5 game ticks make one sim minute.
+        static string FormatTicks(long ticks)
+        {
+            long minutes = (long)(ticks / 37.5);
+            return "day " + (minutes / 1440) + " " + (minutes / 60 % 24).ToString("00") + ":" + (minutes % 60).ToString("00");
+        }
+
+        static string SpeedName(int speed)
+        {
+            string[] names = { "pause", "1x", "3x", "10x", "skip" };
+            return speed >= 0 && speed < names.Length ? names[speed] : "?";   // never trust a number from outside
+        }
         static bool StartsWithMarker(byte[] data, int at)
         {
             for (int i = 0; i < Marker.Length; i++)

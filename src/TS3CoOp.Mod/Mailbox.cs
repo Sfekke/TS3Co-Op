@@ -12,39 +12,64 @@ namespace TS3CoOp
         public static byte[] Buffer;
 
         public const int Size = 160;
-        public const int Version = 3;
+        public const int Version = 4;
 
         public const int VersionOffset = 16;
         public const int CounterOffset = 20;
         public const int CommandOffset = 24;
         public const int LengthOffset = 28;
         public const int SessionOffset = 32;
-        public const int AckOffset = 36;       // the last command we showed, so the bridge knows it can send the next one
-        // 40-63 reserved for later header fields
+        public const int AckOffset = 36;        // the last command we showed, so the bridge knows it can send the next one
+
+        // Game state, written by the mod: time, speed and pause.
+        public const int StateSeqOffset = 40;   // goes up on every state write, written last
+        public const int TicksLowOffset = 44;   // SimClock.CurrentTicks is a long, so it's split in two ints
+        public const int TicksHighOffset = 48;
+        public const int SpeedOffset = 52;      // 0 pause, 1 normal, 2 fast (3x), 3 faster (10x), 4 skip
+        public const int FlagsOffset = 56;      // see the Flag constants below
+        // 60-63 reserved
+
         public const int TextOffset = 64;
         public const int MaxText = 96;
 
-        public static void Init()
-        {
-            // A previous world left its mailbox behind. Wipe it so the bridge can't latch onto it.
-            if (Buffer != null)
-                for (int i = 0; i < Buffer.Length; i++) Buffer[i] = 0;
+        public const int FlagClockPaused = 1;   // the player paused the clock
+        public const int FlagGamePaused = 2;    // the game itself paused (a dialog, Edit Town, ...)
+        public const int FlagSpeedLocked = 4;   // the game doesn't allow speed changes right now (CAS, options, ...)
+        public const int FlagLiveMode = 8;      // we're in live mode, not build/buy/CAS
 
-            Buffer = new byte[Size];
-            string marker = "TS3COOP!MAILBOX1";
-            for (int i = 0; i < marker.Length; i++) Buffer[i] = (byte)marker[i];
-            WriteInt(VersionOffset, Version);
-            WriteInt(CounterOffset, 0);
-
-            // New random ID for every world load. Local bookkeeping only, never used for security.
-            WriteInt(SessionOffset, new Random().Next(1, int.MaxValue));
-        }
+        private static int sStateSeq = 0;
 
         // Zero the mailbox so the bridge drops it. Called when leaving a world and before making a new one.
         public static void Retire()
         {
             if (Buffer != null)
                 for (int i = 0; i < Buffer.Length; i++) Buffer[i] = 0;
+        }
+
+        public static void Init()
+        {
+            Retire();
+
+            Buffer = new byte[Size];
+            string marker = "TS3COOP!MAILBOX1";
+            for (int i = 0; i < marker.Length; i++) Buffer[i] = (byte)marker[i];
+            WriteInt(VersionOffset, Version);
+            WriteInt(CounterOffset, 0);
+            sStateSeq = 0;   // 0 means "no state yet", so the bridge never mistakes an empty mailbox for "paused at tick 0"
+
+            // New random ID for every world load. Local bookkeeping only, never used for security.
+            WriteInt(SessionOffset, new Random().Next(1, int.MaxValue));
+        }
+
+        // Values first, sequence number last, so the bridge never acts on half an update.
+        public static void WriteState(long ticks, int speed, int flags)
+        {
+            WriteInt(TicksLowOffset, (int)(ticks & 0xFFFFFFFF));
+            WriteInt(TicksHighOffset, (int)(ticks >> 32));
+            WriteInt(SpeedOffset, speed);
+            WriteInt(FlagsOffset, flags);
+            sStateSeq++;
+            WriteInt(StateSeqOffset, sStateSeq);
         }
 
         public static int ReadInt(int offset)
