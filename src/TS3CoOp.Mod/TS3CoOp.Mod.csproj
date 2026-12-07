@@ -75,5 +75,6 @@
       <Private>False</Private>
     </Reference>
   </ItemGroup>
-  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+	<Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+	<Import Project="$(TS3CoOpRoot)tools\TS3CoOp.Packer\TS3CoOp.Packer.targets" />
 </Project>

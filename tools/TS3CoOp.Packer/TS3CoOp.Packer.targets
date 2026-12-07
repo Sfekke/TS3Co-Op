@@ -1,0 +1,27 @@
+﻿<Project>
+	<!-- Runs after TS3CoOp.Mod builds: pack the DLL + tuning into TS3CoOp.package and copy it to Mods.
+       Turn off with /p:TS3SkipPack=true -->
+	<PropertyGroup>
+		<TS3PackerProject>$(MSBuildThisFileDirectory)TS3CoOp.Packer.csproj</TS3PackerProject>
+		<TS3TuningFile>$(MSBuildProjectDirectory)\Tuning\TS3CoOp.Instantiator.xml</TS3TuningFile>
+	</PropertyGroup>
+
+	<Target Name="TS3PackMod" AfterTargets="Build" Condition="'$(TS3SkipPack)' != 'true'">
+		<!-- 1. Build the packer (Release, so it never clashes with the Debug copy VS builds) -->
+		<MSBuild Projects="$(TS3PackerProject)" Targets="Restore" Properties="Configuration=Release;TS3PackerRestore=true" />
+		<MSBuild Projects="$(TS3PackerProject)" Targets="Build" Properties="Configuration=Release">
+			<Output TaskParameter="TargetOutputs" PropertyName="TS3PackerDll" />
+		</MSBuild>
+
+		<!-- 2. Work out where things go. Only copy if the Mods folder is set and exists. -->
+		<PropertyGroup>
+			<TS3PackageFile>$(TargetDir)TS3CoOp.package</TS3PackageFile>
+			<_TS3ModsDir>$(TS3ModsPackages.TrimEnd('\').TrimEnd('/'))</_TS3ModsDir>
+			<_TS3CopyArg Condition="'$(_TS3ModsDir)' != '' And Exists('$(_TS3ModsDir)')">--copy-to "$(_TS3ModsDir)"</_TS3CopyArg>
+		</PropertyGroup>
+		<Warning Condition="'$(_TS3CopyArg)' == ''" Text="TS3ModsPackages not set or folder missing (see Local.props), so the package was not copied to the game." />
+
+		<!-- 3. Run it. 'dotnet x.dll' works the same on Windows and Linux. -->
+		<Exec Command="dotnet &quot;$(TS3PackerDll)&quot; --dll &quot;$(TargetPath)&quot; --tuning &quot;$(TS3TuningFile)&quot; --out &quot;$(TS3PackageFile)&quot; $(_TS3CopyArg)" />
+	</Target>
+</Project>

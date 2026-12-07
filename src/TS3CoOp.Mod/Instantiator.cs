@@ -24,7 +24,7 @@ namespace TS3CoOp
         private static void ShowHello()
         {
             StyledNotification.Show(new StyledNotification.Format(
-                "TS3Co-Op loaded!",
+                "TS3Co-Op loaded! v2",
                 StyledNotification.NotificationStyle.kSystemMessage));
         }
     }
