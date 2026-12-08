@@ -110,6 +110,12 @@ namespace TS3CoOp.Server
                         if (client.IsLocal && Protocol.TryParseState(payload, out _, out _, out _))
                             Relay(client, MessageType.State, payload);
                     }
+                    else if (type == MessageType.Action)
+                    {
+                        // Host and clients both send these. Pass them on untouched; the receiving mod checks what's inside.
+                        if (payload.Length > 0 && payload.Length <= Protocol.MaxActionLength)
+                            Relay(client, MessageType.Action, payload);
+                    }
                     // anything we don't know gets ignored
                 }
             }

@@ -12,7 +12,8 @@ namespace TS3CoOp.Net
         SaveBegin = 4,     // server to client: the size of the zipped save in bytes, as text ("0" = no save)
         SaveChunk = 5,     // server to client: the next piece of the zipped save
         SaveEnd = 6,       // server to client: that was all of it
-        State = 7          // host to server to clients: ticks (8 bytes), speed (1 byte), flags (1 byte)
+        State = 7,         // host to server to clients: ticks (8 bytes), speed (1 byte), flags (1 byte)
+        Action = 8         // any player to everyone else: an interaction a Sim started, as ASCII text (format in Instantiator.cs)
     }
 
     // Every message on the wire: [length: int32][type: byte][payload]. The length counts type + payload.
@@ -24,6 +25,7 @@ namespace TS3CoOp.Net
         public const long MaxSaveSize = 1024L * 1024 * 1024;   // 1 GB, far bigger than any real save
         public const int MaxNameLength = 32;
         public const int MaxChatLength = 96;       // fits the mailbox text space
+        public const int MaxActionLength = 200;    // fits the mailbox action space
 
         public static void Write(Stream stream, MessageType type, string text)
         {

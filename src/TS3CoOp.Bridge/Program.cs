@@ -13,7 +13,7 @@ namespace TS3CoOp.Bridge
     {
         // Must match Mailbox.cs in the mod
         static readonly byte[] Marker = Encoding.ASCII.GetBytes("TS3COOP!MAILBOX1");
-        const int MailboxVersion = 6;
+        const int MailboxVersion = 7;
         const int VersionOffset = 16;
         const int CounterOffset = 20;
         const int CommandOffset = 24;
@@ -38,10 +38,22 @@ namespace TS3CoOp.Bridge
         const int SaveLengthOffset = 180;     // in characters
         const int SaveTextOffset = 184;       // UTF-16
         const int MaxSaveChars = 64;
-        const int MailboxSize = 312;          // the whole mailbox
+        const int OutSeqOffset = 312;         // outbox: an interaction our player started, written by the mod
+        const int OutAckOffset = 316;         // we write the last outbox seq we took
+        const int OutLengthOffset = 320;
+        const int OutTextOffset = 324;        // ASCII
+        const int InSeqOffset = 524;          // inbox: an interaction the other player started, written by us for the mod
+        const int InAckOffset = 528;          // the mod writes the last inbox seq it took
+        const int InLengthOffset = 532;
+        const int InTextOffset = 536;         // ASCII
+        const int MaxActionText = 200;
+        const int MailboxSize = 736;          // the whole mailbox
 
         // Messages waiting to go into the game. The network thread adds them, the main loop delivers them.
         static readonly ConcurrentQueue<string> inbox = new ConcurrentQueue<string>();
+
+        // Interactions from the other player, waiting for the mailbox's inbox slot. Same idea as the chat inbox.
+        static readonly ConcurrentQueue<string> actionInbox = new ConcurrentQueue<string>();
 
         // The last state the host sent us. The network thread swaps in a whole new one, so we never see half an update.
         record HostState(long Ticks, int Speed, int Flags);
@@ -91,6 +103,8 @@ namespace TS3CoOp.Bridge
             int lastSaveSeq = 0;   // the last save name we showed
             int followSeq = 0;  // goes up every time we tell the mod what to follow
             HostState? lastFollowed = null;   // the last host state we passed on
+            int lastOutSeq = 0;   // the last outbox message we took from the mod
+            int lastActionSent = 0;   // the last inbox number we wrote into the mailbox
             while (true)
             {
                 // Re-read the mailbox. If the marker is gone, the world was reloaded, so search again.
@@ -108,6 +122,8 @@ namespace TS3CoOp.Bridge
                     session = current;
                     lastSent = BitConverter.ToInt32(box, CommandOffset);   // a new mailbox starts its own count
                     lastSaveSeq = 0;                                        // and its own save name count
+                    lastOutSeq = BitConverter.ToInt32(box, OutAckOffset);    // anything already acked was sent before
+                    lastActionSent = BitConverter.ToInt32(box, InSeqOffset);
                     Console.WriteLine("\nSession " + session.ToString("X8") + " (new world load)");
                 }
                 // The game's state: the time is split over two ints, low half first.
@@ -151,6 +167,28 @@ namespace TS3CoOp.Bridge
                 {
                     lastSent++;
                     SendMessage(game, address, line, lastSent);
+                }
+
+                // The mod has a new interaction for the other player: send it, then ack so the mod can write the next one.
+                int outSeq = BitConverter.ToInt32(box, OutSeqOffset);
+                if (outSeq != 0 && outSeq != lastOutSeq)
+                {
+                    lastOutSeq = outSeq;
+                    string action = ReadAction(box);
+                    if (net != null && action.Length > 0)
+                    {
+                        try { Protocol.Write(net, MessageType.Action, action); Console.WriteLine("\nSent: " + action); }
+                        catch (Exception e) { Console.WriteLine("\nCan't send the action: " + e.Message); net = null; }
+                    }
+                    else Console.WriteLine("\nOffline, not sent: " + action);
+                    Write(game, address + OutAckOffset, BitConverter.GetBytes(outSeq));
+                }
+
+                // Deliver the next interaction from the other player, but only once the mod has taken the previous one.
+                if (BitConverter.ToInt32(box, InAckOffset) == lastActionSent && actionInbox.TryDequeue(out string? incoming))
+                {
+                    lastActionSent++;
+                    SendAction(game, address, incoming, lastActionSent);
                 }
 
                 // M to chat. 0-3 is a test: pretend the host switched to pause, 1x, 3x or 10x.
@@ -217,6 +255,12 @@ namespace TS3CoOp.Bridge
                         Console.WriteLine("\n" + text);
                         inbox.Enqueue(text);
                     }
+                    else if (type == MessageType.Action)
+                    {
+                        string action = Encoding.ASCII.GetString(payload);
+                        Console.WriteLine("\nReceived: " + action);
+                        actionInbox.Enqueue(action);
+                    }
                     else if (type == MessageType.State && Protocol.TryParseState(payload, out long ticks, out int speed, out int flags))
                     {
                         hostState = new HostState(ticks, speed, flags);
@@ -278,6 +322,24 @@ namespace TS3CoOp.Bridge
             Write(game, address + FollowTicksHighOffset, BitConverter.GetBytes((int)(ticks >> 32)));
             Write(game, address + FollowSpeedOffset, BitConverter.GetBytes(speed));
             Write(game, address + FollowSeqOffset, BitConverter.GetBytes(seq));
+        }
+
+        // Text first, then the length, then the number last, so the mod never sees half a message.
+        static void SendAction(IntPtr game, long address, string text, int seq)
+        {
+            byte[] bytes = Encoding.ASCII.GetBytes(text);
+            if (bytes.Length > MaxActionText) Array.Resize(ref bytes, MaxActionText);   // the server already caps it, this is just in case
+
+            Write(game, address + InTextOffset, bytes);
+            Write(game, address + InLengthOffset, BitConverter.GetBytes(bytes.Length));
+            Write(game, address + InSeqOffset, BitConverter.GetBytes(seq));
+        }
+
+        static string ReadAction(byte[] box)
+        {
+            int length = BitConverter.ToInt32(box, OutLengthOffset);
+            if (length < 0 || length > MaxActionText) return "";   // never trust what comes in from outside
+            return Encoding.ASCII.GetString(box, OutTextOffset, length);
         }
 
         static string ReadSaveName(byte[] box)

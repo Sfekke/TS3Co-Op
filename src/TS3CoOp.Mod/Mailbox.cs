@@ -11,8 +11,8 @@ namespace TS3CoOp
         // Static, so it lives as long as the game runs and isn't garbage collected.
         public static byte[] Buffer;
 
-        public const int Size = 312;
-        public const int Version = 6;
+        public const int Size = 736;
+        public const int Version = 7;
 
         public const int VersionOffset = 16;
         public const int CounterOffset = 20;
@@ -45,6 +45,25 @@ namespace TS3CoOp
         public const int MaxSaveChars = 64;
         private static int sSaveSeq = 0;
 
+        // Outbox: an interaction our player's Sim started, written by the mod for the bridge. Seq is written last.
+        public const int OutSeqOffset = 312;
+        public const int OutAckOffset = 316;      // the bridge writes the last seq it took, so we know the slot is free
+        public const int OutLengthOffset = 320;   // in characters
+        public const int OutTextOffset = 324;     // ASCII, one byte per character
+
+        // Inbox: an interaction the other player's Sim started, written by the bridge for the mod. Seq is written last.
+        public const int InSeqOffset = 524;
+        public const int InAckOffset = 528;       // the mod writes the last seq it took, so the bridge can send the next one
+        public const int InLengthOffset = 532;    // in characters
+        public const int InTextOffset = 536;      // ASCII
+        public const int MaxActionText = 200;     // 536 + 200 = 736, the end of the mailbox
+
+        // Interactions waiting for the outbox slot. Capped, so with no bridge running it can't grow forever.
+        public const int MaxPendingActions = 32;
+        private static System.Collections.Generic.List<string> sPendingActions = new System.Collections.Generic.List<string>();
+        private static int sOutSeq = 0;
+        private static int sLastInSeq = 0;
+
         public const int FlagClockPaused = 1;   // the player paused the clock
         public const int FlagGamePaused = 2;    // the game itself paused (a dialog, Edit Town, ...)
         public const int FlagSpeedLocked = 4;   // the game doesn't allow speed changes right now (CAS, options, ...)
@@ -57,6 +76,7 @@ namespace TS3CoOp
         {
             if (Buffer != null)
                 for (int i = 0; i < Buffer.Length; i++) Buffer[i] = 0;
+            sPendingActions.Clear();   // anything not sent yet belongs to the old world
         }
 
         public static void Init()
@@ -70,6 +90,8 @@ namespace TS3CoOp
             WriteInt(CounterOffset, 0);
             sStateSeq = 0;   // 0 means "no state yet", so the bridge never mistakes an empty mailbox for "paused at tick 0"
             sSaveSeq = 0;
+            sOutSeq = 0;
+            sLastInSeq = 0;
 
             // New random ID for every world load. Local bookkeeping only, never used for security.
             WriteInt(SessionOffset, new Random().Next(1, int.MaxValue));
@@ -99,6 +121,53 @@ namespace TS3CoOp
             WriteInt(SaveLengthOffset, length);
             sSaveSeq++;
             WriteInt(SaveSeqOffset, sSaveSeq);
+        }
+
+        // Puts an interaction in line for the bridge. FlushActions writes it once the outbox slot is free.
+        public static void QueueAction(string text)
+        {
+            if (text.Length > MaxActionText) return;   // too long to fit, and nothing we make is that long
+            if (sPendingActions.Count >= MaxPendingActions) sPendingActions.RemoveAt(0);   // drop the oldest, it's stale anyway
+            sPendingActions.Add(text);
+        }
+
+        // One slot, one message at a time: only write when the bridge has acked the previous one.
+        public static void FlushActions()
+        {
+            if (Buffer == null || sPendingActions.Count == 0) return;
+            if (ReadInt(OutAckOffset) != sOutSeq) return;   // the bridge hasn't taken the last one yet
+
+            string text = sPendingActions[0];
+            sPendingActions.RemoveAt(0);
+            WriteAscii(OutTextOffset, text);
+            WriteInt(OutLengthOffset, text.Length);
+            sOutSeq++;
+            WriteInt(OutSeqOffset, sOutSeq);   // last, so the bridge never reads half a message
+        }
+
+        // Returns the bridge's next interaction, or null if there's nothing new. Acks it right away.
+        public static string TryReadAction()
+        {
+            if (Buffer == null) return null;
+            int seq = ReadInt(InSeqOffset);
+            if (seq == 0 || seq == sLastInSeq) return null;
+
+            sLastInSeq = seq;
+            int length = ReadInt(InLengthOffset);
+            if (length < 0 || length > MaxActionText) length = 0;   // never trust what comes in from outside
+            char[] chars = new char[length];
+            for (int i = 0; i < length; i++) chars[i] = (char)Buffer[InTextOffset + i];
+            WriteInt(InAckOffset, seq);   // tell the bridge the slot is free for the next one
+            return new string(chars);
+        }
+
+        private static void WriteAscii(int offset, string text)
+        {
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                Buffer[offset + i] = c < 128 ? (byte)c : (byte)'?';   // type names and action keys are plain ASCII
+            }
         }
 
         public static int ReadInt(int offset)
