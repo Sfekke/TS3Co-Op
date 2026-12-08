@@ -30,6 +30,11 @@ namespace TS3CoOp.Bridge
         const int MaxText = 96;
         const int FlagClockPaused = 1;
         const int FlagGamePaused = 2;
+        const int FlagAway = 16;              // the game is in build/buy, CAS or a menu: its clock is stopped
+        const int FlagBuildBuy = 32;
+        const int FlagCas = 64;
+        const int SyncModeOffset = 60;        // what the mod's clock correction is doing, written by the mod
+        const double TicksPerSimMinute = 37.5;
         const int FollowSeqOffset = 160;      // what the host's game is doing, written by us for the mod
         const int FollowTicksLowOffset = 164;
         const int FollowTicksHighOffset = 168;
@@ -105,12 +110,14 @@ namespace TS3CoOp.Bridge
             HostState? lastFollowed = null;   // the last host state we passed on
             int lastOutSeq = 0;   // the last outbox message we took from the mod
             int lastActionSent = 0;   // the last inbox number we wrote into the mailbox
+            long lastStatusAt = 0;    // when we last redrew the status line
+            string lastLogged = "";   // the last state we wrote to the crash log, so we only log changes
             while (true)
             {
                 // Re-read the mailbox. If the marker is gone, the world was reloaded, so search again.
                 if (!Read(game, address, box) || !StartsWithMarker(box, 0))
                 {
-                    Console.WriteLine("Mailbox lost, rescanning...");
+                    Log("Mailbox lost, rescanning... (if the game just closed, the lines above are what happened before)");
                     address = FindMailbox(game);
                     if (address == 0) Thread.Sleep(2000);
                     continue;   // always start over, so we read the new mailbox before using it
@@ -148,20 +155,43 @@ namespace TS3CoOp.Bridge
                     catch (Exception e) { Console.WriteLine("\nCan't send the state: " + e.Message); net = null; }
                 }
 
-                string status = "Me: " + FormatTicks(ticks) + " " + SpeedName(speed) + Paused(flags);
+                int syncMode = BitConverter.ToInt32(box, SyncModeOffset);   // what the mod's clock correction is doing
+                string status = "Me: " + FormatTicks(ticks) + " " + SpeedName(speed) + Paused(flags) + AwayText(flags);
                 HostState? host = hostState;
 
                 // On a client, pass every new host state to the mod, so our game follows the host.
                 // ReferenceEquals: every message is a new object, so even an identical state gets sent again.
-                // That way, if a player unpauses on their own, the host's pause wins again within half a second.
+                // That way, if a player unpauses on their own, the host's pause wins again within a fraction of a second.
                 if (!isHost && host != null && !ReferenceEquals(host, lastFollowed))
                 {
                     lastFollowed = host;
                     followSeq++;
-                    SendFollow(game, address, host.Ticks, host.Speed, followSeq);
+                    SendFollow(game, address, host.Ticks, host.Speed, host.Flags, followSeq);
                 }
-                if (host != null) status += "  Host: " + FormatTicks(host.Ticks) + " " + SpeedName(host.Speed) + Paused(host.Flags);
-                Console.Write("\r" + status + "  #" + seq + "      ");
+                if (host != null)
+                {
+                    status += "  Host: " + FormatTicks(host.Ticks) + " " + SpeedName(host.Speed) + Paused(host.Flags) + AwayText(host.Flags);
+                    if (!isHost) status += "  " + DriftText(ticks, host, flags, syncMode);
+                }
+                // Crash log (clients): a new line, with the real time, whenever our speed, the correction or the host's state changes.
+                // Unlike the status line these stay in the window, so after a crash we can read what happened just before.
+                if (!isHost && host != null)
+                {
+                    string state = "me " + SpeedName(speed) + AwayText(flags) + " sync " + SyncName(syncMode)
+                        + " | host " + SpeedName(host.Speed) + AwayText(host.Flags);
+                    if (state != lastLogged)
+                    {
+                        lastLogged = state;
+                        Log(state + " | " + DriftText(ticks, host, flags, syncMode) + " | me " + FormatTicks(ticks) + ", host " + FormatTicks(host.Ticks));
+                    }
+                }
+
+                // We look at the mailbox many times a second now, but the console can't keep up with that, so redraw ten times a second.
+                if (Environment.TickCount64 - lastStatusAt >= 100)
+                {
+                    lastStatusAt = Environment.TickCount64;
+                    Console.Write("\r" + status + "  #" + seq + "                    ");
+                }
                 // Deliver the next waiting message, but only once the mod has shown the previous one.
                 if (BitConverter.ToInt32(box, AckOffset) == lastSent && inbox.TryDequeue(out string? line))
                 {
@@ -189,6 +219,7 @@ namespace TS3CoOp.Bridge
                 {
                     lastActionSent++;
                     SendAction(game, address, incoming, lastActionSent);
+                    Log("To the mod: " + incoming);
                 }
 
                 // M to chat. 0-3 is a test: pretend the host switched to pause, 1x, 3x or 10x.
@@ -206,11 +237,11 @@ namespace TS3CoOp.Bridge
                     {
                         int testSpeed = key.KeyChar - '0';
                         followSeq++;
-                        SendFollow(game, address, ticks, testSpeed, followSeq);
+                        SendFollow(game, address, ticks, testSpeed, 0, followSeq);
                         Console.WriteLine("\nTest: following " + SpeedName(testSpeed));
                     }
                 }
-                Thread.Sleep(500);
+                Thread.Sleep(10);   // Windows rounds this to about 15 ms. Reading 736 bytes from the game should be doable
             }
         }
 
@@ -229,6 +260,7 @@ namespace TS3CoOp.Bridge
             try
             {
                 TcpClient tcp = new TcpClient(host, port);
+                tcp.NoDelay = true;   // send small messages right away, instead of letting Windows batch them
                 NetworkStream stream = tcp.GetStream();
                 Protocol.Write(stream, MessageType.Hello, name);
                 Console.WriteLine("Connected to " + host + ":" + port + " as " + name);
@@ -316,11 +348,12 @@ namespace TS3CoOp.Bridge
 
         // 37.5 game ticks make one sim minute.
         // Tells the mod what the host's game is doing. Seq last, so the mod never acts on half an update.
-        static void SendFollow(IntPtr game, long address, long ticks, int speed, int seq)
+        // The host's flags ride along in the second byte of the speed number: speed | flags << 8.
+        static void SendFollow(IntPtr game, long address, long ticks, int speed, int flags, int seq)
         {
             Write(game, address + FollowTicksLowOffset, BitConverter.GetBytes((int)(ticks & 0xFFFFFFFF)));
             Write(game, address + FollowTicksHighOffset, BitConverter.GetBytes((int)(ticks >> 32)));
-            Write(game, address + FollowSpeedOffset, BitConverter.GetBytes(speed));
+            Write(game, address + FollowSpeedOffset, BitConverter.GetBytes(speed | (flags << 8)));
             Write(game, address + FollowSeqOffset, BitConverter.GetBytes(seq));
         }
 
@@ -359,6 +392,48 @@ namespace TS3CoOp.Bridge
         {
             string text = (flags & FlagClockPaused) != 0 ? " paused" : "";
             if ((flags & FlagGamePaused) != 0) text += " (game paused)";
+            return text;
+        }
+
+        // A line that stays: the real time (to the millisecond), then the text.
+        static void Log(string text)
+        {
+            Console.WriteLine("\n" + DateTime.Now.ToString("HH:mm:ss.fff") + "  " + text);
+        }
+
+        static string SyncName(int syncMode)
+        {
+            switch (syncMode)
+            {
+                case 0: return "in step";
+                case 1: return "holding";
+                case 2: return "catching up";
+                case 3: return "too far";
+                case 4: return "host away";
+                case 5: return "we're away";
+                default: return "?" + syncMode;
+            }
+        }
+
+        // " [away: build/buy]" when that game's clock is stopped by build/buy, CAS or a menu.
+        static string AwayText(int flags)
+        {
+            if ((flags & FlagAway) == 0) return "";
+            if ((flags & FlagBuildBuy) != 0) return " [away: build/buy]";
+            if ((flags & FlagCas) != 0) return " [away: CAS]";
+            return " [away: menu]";
+        }
+
+        // How far we are from the host in sim minutes, and what the mod is doing about it. Only a client has a drift.
+        static string DriftText(long ticks, HostState host, int flags, int syncMode)
+        {
+            if ((host.Flags & FlagAway) != 0) return "drift n/a";
+            double minutes = (ticks - host.Ticks) / TicksPerSimMinute;
+            string text = "drift " + minutes.ToString("+0.0;-0.0;0.0", System.Globalization.CultureInfo.InvariantCulture) + " min";
+            if ((flags & FlagAway) != 0 || syncMode == 5) return text + " [we're away]";
+            if (syncMode == 1) return text + " [holding]";
+            if (syncMode == 2) return text + " [catching up]";
+            if (syncMode == 3) return text + " [too far]";
             return text;
         }
 

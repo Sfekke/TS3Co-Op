@@ -27,7 +27,7 @@ namespace TS3CoOp
         public const int TicksHighOffset = 48;
         public const int SpeedOffset = 52;      // 0 pause, 1 normal, 2 fast (3x), 3 faster (10x), 4 skip
         public const int FlagsOffset = 56;      // see the Flag constants below
-        // 60-63 reserved
+        public const int SyncModeOffset = 60;   // what the clock correction is doing on a client, written by the mod: see the Sync constants below
 
         public const int TextOffset = 64;
         public const int MaxText = 96;
@@ -68,6 +68,17 @@ namespace TS3CoOp
         public const int FlagGamePaused = 2;    // the game itself paused (a dialog, Edit Town, ...)
         public const int FlagSpeedLocked = 4;   // the game doesn't allow speed changes right now (CAS, options, ...)
         public const int FlagLiveMode = 8;      // we're in live mode, not build/buy/CAS
+        public const int FlagAway = 16;         // not really playing right now: build/buy, CAS or a menu has stopped the clock. The speed we send is then the last real one.
+        public const int FlagBuildBuy = 32;     // away, in build/buy
+        public const int FlagCas = 64;          // away, in create-a-Sim (or dressing a Sim)
+
+        // What the clock correction on a client is doing (stored at SyncModeOffset).
+        public const int SyncInStep = 0;
+        public const int SyncHolding = 1;       // we're ahead of the host: paused until it catches up
+        public const int SyncCatchingUp = 2;    // we're behind the host: running faster than it
+        public const int SyncTooFar = 3;        // too far apart to fix with speed, only reported
+        public const int SyncHostAway = 4;      // the host is in build/buy/CAS and its clock is stopped, so we just keep running
+        public const int SyncWeAway = 5;        // we're in build/buy/CAS ourselves
 
         private static int sStateSeq = 0;
 

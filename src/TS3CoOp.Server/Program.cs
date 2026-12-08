@@ -53,6 +53,7 @@ namespace TS3CoOp.Server
             while (true)
             {
                 TcpClient tcp = listener.AcceptTcpClient();   // waits until someone connects
+                tcp.NoDelay = true;   // send small messages right away. Without this, Windows may hold a state back for up to 200 ms
                 Client client = new Client { Tcp = tcp, Stream = tcp.GetStream() };
                 new Thread(() => Serve(client)) { IsBackground = true }.Start();
             }
