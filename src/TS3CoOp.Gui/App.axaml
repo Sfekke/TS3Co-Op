@@ -2,110 +2,681 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="TS3CoOp.Gui.App"
              RequestedThemeVariant="Light">
+
+	<!-- ============================================================
+         RESOURCES: shared brushes and shapes. Defined once, used everywhere
+         with {DynamicResource Name}. Change a colour here and the whole
+         launcher changes. (Resources must come before Styles in the file.)
+         ============================================================ -->
+	<Application.Resources>
+		<!-- Palette: deep ink blue for text, sky/aqua for surfaces, leaf green for accents -->
+		<Color x:Key="Navy">#0B3F6E</Color>
+		<SolidColorBrush x:Key="NavyBrush" Color="#0B3F6E"/>
+		<SolidColorBrush x:Key="GreenTextBrush" Color="#1F6B12"/>
+		<SolidColorBrush x:Key="SoftLineBrush" Color="#BFDDF0"/>
+		<SolidColorBrush x:Key="HintBrush" Color="#4A7596"/>
+
+		<!-- ===== Window background: sky at the top, a pale green field at the bottom ===== -->
+		<LinearGradientBrush x:Key="SkyBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#2C9FE6"/>
+			<GradientStop Offset="0.3" Color="#5CBFF2"/>
+			<GradientStop Offset="0.62" Color="#9CDDF8"/>
+			<GradientStop Offset="1" Color="#CDEFE2"/>
+		</LinearGradientBrush>
+		<!-- Green meadow glow rising from the bottom edge -->
+		<RadialGradientBrush x:Key="MeadowBrush" Center="50%,100%" GradientOrigin="50%,105%" RadiusX="90%" RadiusY="45%">
+			<GradientStop Offset="0" Color="#C8F08A"/>
+			<GradientStop Offset="0.5" Color="#70CDEE86"/>
+			<GradientStop Offset="1" Color="#00B4E87A"/>
+		</RadialGradientBrush>
+		<!-- A bokeh bubble: bright in the middle, fading out to nothing at the edge -->
+		<RadialGradientBrush x:Key="BubbleBrush" Center="50%,50%" GradientOrigin="42%,38%" RadiusX="50%" RadiusY="50%">
+			<GradientStop Offset="0" Color="#B8FFFFFF"/>
+			<GradientStop Offset="0.7" Color="#55FFFFFF"/>
+			<GradientStop Offset="0.92" Color="#80FFFFFF"/>
+			<GradientStop Offset="1" Color="#00FFFFFF"/>
+		</RadialGradientBrush>
+		<RadialGradientBrush x:Key="SunBrush" Center="50%,50%" GradientOrigin="50%,50%" RadiusX="50%" RadiusY="50%">
+			<GradientStop Offset="0" Color="#F0FFFFFF"/>
+			<GradientStop Offset="0.35" Color="#99FFFFFF"/>
+			<GradientStop Offset="1" Color="#00FFFFFF"/>
+		</RadialGradientBrush>
+
+		<!-- ===== Gloss sheens =====
+             HardSheen: white on top, and a HARD edge halfway (two stops at the same offset).
+             SoftSheen: white fading out smoothly. -->
+		<LinearGradientBrush x:Key="HardSheenBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#E6FFFFFF"/>
+			<GradientStop Offset="1" Color="#33FFFFFF"/>
+		</LinearGradientBrush>
+		<LinearGradientBrush x:Key="SoftSheenBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#99FFFFFF"/>
+			<GradientStop Offset="1" Color="#00FFFFFF"/>
+		</LinearGradientBrush>
+
+		<!-- ===== Left column: glassy mid blue, lighter at the top ===== -->
+		<LinearGradientBrush x:Key="SidebarBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#CDEEFE"/>
+			<GradientStop Offset="0.4" Color="#7EC4F2"/>
+			<GradientStop Offset="0.8" Color="#4A9EE0"/>
+			<GradientStop Offset="1" Color="#3C90D6"/>
+		</LinearGradientBrush>
+
+		<!-- ===== Right column: frosted white glass ===== -->
+		<LinearGradientBrush x:Key="GlassBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#E6FFFFFF"/>
+			<GradientStop Offset="0.5" Color="#BCEFFAFF"/>
+			<GradientStop Offset="1" Color="#B0DDF2FF"/>
+		</LinearGradientBrush>
+		<LinearGradientBrush x:Key="BoxBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#FFFFFFFF"/>
+			<GradientStop Offset="0.5" Color="#F2F7FCFF"/>
+			<GradientStop Offset="1" Color="#E6E2F2FB"/>
+		</LinearGradientBrush>
+
+		<!-- Box header bar: glossy aqua, light top half, stronger bottom half -->
+		<LinearGradientBrush x:Key="HeaderBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#9AD8FA"/>
+			<GradientStop Offset="0.48" Color="#4FB0EE"/>
+			<GradientStop Offset="0.5" Color="#2A97E2"/>
+			<GradientStop Offset="1" Color="#1F7FC9"/>
+		</LinearGradientBrush>
+
+		<!-- ===== Menu buttons: light, bubbly, glassy blue ===== -->
+		<LinearGradientBrush x:Key="MenuBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#F4FCFF"/>
+			<GradientStop Offset="0.48" Color="#C6EAFC"/>
+			<GradientStop Offset="0.5" Color="#A6DCF8"/>
+			<GradientStop Offset="1" Color="#7FC8F2"/>
+		</LinearGradientBrush>
+		<LinearGradientBrush x:Key="MenuHoverBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#FFFFFF"/>
+			<GradientStop Offset="0.48" Color="#DDF4FE"/>
+			<GradientStop Offset="0.5" Color="#C2EAFC"/>
+			<GradientStop Offset="1" Color="#9AD8F7"/>
+		</LinearGradientBrush>
+		<!-- Selected: white glass with a fresh green tint at the bottom, like the plumbob -->
+		<LinearGradientBrush x:Key="MenuSelectedBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#FFFFFF"/>
+			<GradientStop Offset="0.48" Color="#F4FCEA"/>
+			<GradientStop Offset="0.5" Color="#E4F6CC"/>
+			<GradientStop Offset="1" Color="#C3EB98"/>
+		</LinearGradientBrush>
+		<!-- Curved bubble gloss: an ellipse filled with a top-to-bottom white fade -->
+		<LinearGradientBrush x:Key="BubbleGlossBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#F2FFFFFF"/>
+			<GradientStop Offset="0.6" Color="#80FFFFFF"/>
+			<GradientStop Offset="1" Color="#10FFFFFF"/>
+		</LinearGradientBrush>
+
+		<!-- ===== Round green play button =====
+             Bezel: a polished ring, bright at the top-left, dark green at the bottom-right -->
+		<LinearGradientBrush x:Key="PlayBezelBrush" StartPoint="20%,0%" EndPoint="80%,100%">
+			<GradientStop Offset="0" Color="#F4FFD8"/>
+			<GradientStop Offset="0.25" Color="#9CDB5A"/>
+			<GradientStop Offset="0.55" Color="#3C8E22"/>
+			<GradientStop Offset="0.85" Color="#1C5A12"/>
+			<GradientStop Offset="1" Color="#6FBE3A"/>
+		</LinearGradientBrush>
+		<!-- Face: a sphere. The light comes from the top-left. -->
+		<RadialGradientBrush x:Key="PlayFaceBrush" Center="50%,50%" GradientOrigin="38%,26%" RadiusX="62%" RadiusY="62%">
+			<GradientStop Offset="0" Color="#F0FFC4"/>
+			<GradientStop Offset="0.3" Color="#B4EE62"/>
+			<GradientStop Offset="0.65" Color="#6CCB33"/>
+			<GradientStop Offset="0.9" Color="#3E9E20"/>
+			<GradientStop Offset="1" Color="#2C7F17"/>
+		</RadialGradientBrush>
+		<RadialGradientBrush x:Key="PlayFaceHoverBrush" Center="50%,50%" GradientOrigin="38%,26%" RadiusX="62%" RadiusY="62%">
+			<GradientStop Offset="0" Color="#FAFFE0"/>
+			<GradientStop Offset="0.3" Color="#C8F87A"/>
+			<GradientStop Offset="0.65" Color="#80DC40"/>
+			<GradientStop Offset="0.9" Color="#4CB026"/>
+			<GradientStop Offset="1" Color="#34901B"/>
+		</RadialGradientBrush>
+		<RadialGradientBrush x:Key="PlayFacePressedBrush" Center="50%,50%" GradientOrigin="50%,70%" RadiusX="62%" RadiusY="62%">
+			<GradientStop Offset="0" Color="#9CE05A"/>
+			<GradientStop Offset="0.6" Color="#4FA828"/>
+			<GradientStop Offset="1" Color="#236E14"/>
+		</RadialGradientBrush>
+		<!-- Bottom reflection: light bouncing back up from below, typical of glass orbs -->
+		<RadialGradientBrush x:Key="PlayBounceBrush" Center="50%,100%" GradientOrigin="50%,100%" RadiusX="42%" RadiusY="30%">
+			<GradientStop Offset="0" Color="#B8E8FFA0"/>
+			<GradientStop Offset="1" Color="#00E8FFA0"/>
+		</RadialGradientBrush>
+		<!-- Specular highlight: the bright white spot near the top -->
+		<RadialGradientBrush x:Key="SpecularBrush" Center="50%,50%" GradientOrigin="50%,40%" RadiusX="50%" RadiusY="50%">
+			<GradientStop Offset="0" Color="#FFFFFFFF"/>
+			<GradientStop Offset="0.55" Color="#B3FFFFFF"/>
+			<GradientStop Offset="1" Color="#00FFFFFF"/>
+		</RadialGradientBrush>
+		<LinearGradientBrush x:Key="PlayTriangleBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#FFFFFF"/>
+			<GradientStop Offset="1" Color="#E4F8D0"/>
+		</LinearGradientBrush>
+
+		<!-- ===== Small pill buttons (Login, Browse...) ===== -->
+		<LinearGradientBrush x:Key="PillBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#FFFFFF"/>
+			<GradientStop Offset="0.48" Color="#E4F5FE"/>
+			<GradientStop Offset="0.5" Color="#C8EAFB"/>
+			<GradientStop Offset="1" Color="#A8DCF6"/>
+		</LinearGradientBrush>
+		<LinearGradientBrush x:Key="PillHoverBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#FFFFFF"/>
+			<GradientStop Offset="0.48" Color="#F0FBFF"/>
+			<GradientStop Offset="0.5" Color="#D9F2FE"/>
+			<GradientStop Offset="1" Color="#B8E6FA"/>
+		</LinearGradientBrush>
+
+		<!-- ===== Green call-to-action pill (Login) ===== -->
+		<LinearGradientBrush x:Key="GreenPillBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#B8F27A"/>
+			<GradientStop Offset="0.48" Color="#6CD03A"/>
+			<GradientStop Offset="0.5" Color="#4DB92A"/>
+			<GradientStop Offset="1" Color="#2F9A1E"/>
+		</LinearGradientBrush>
+		<LinearGradientBrush x:Key="GreenPillHoverBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#CCFA94"/>
+			<GradientStop Offset="0.48" Color="#80E04A"/>
+			<GradientStop Offset="0.5" Color="#5CC832"/>
+			<GradientStop Offset="1" Color="#3AA823"/>
+		</LinearGradientBrush>
+		<!-- Pager dots: little glass orbs -->
+		<RadialGradientBrush x:Key="DotActiveBrush" Center="50%,50%" GradientOrigin="35%,30%" RadiusX="65%" RadiusY="65%">
+			<GradientStop Offset="0" Color="#F2FFD0"/>
+			<GradientStop Offset="0.5" Color="#6CCB33"/>
+			<GradientStop Offset="1" Color="#2C8A18"/>
+		</RadialGradientBrush>
+		<RadialGradientBrush x:Key="DotIdleBrush" Center="50%,50%" GradientOrigin="35%,30%" RadiusX="65%" RadiusY="65%">
+			<GradientStop Offset="0" Color="#FFFFFF"/>
+			<GradientStop Offset="0.6" Color="#D2ECFA"/>
+			<GradientStop Offset="1" Color="#8CC8EA"/>
+		</RadialGradientBrush>
+		<!-- Hills: a soft green band along the bottom, behind the panels -->
+		<LinearGradientBrush x:Key="HillFarBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#55C8E6A0"/>
+			<GradientStop Offset="1" Color="#44B8E898"/>
+		</LinearGradientBrush>
+		<LinearGradientBrush x:Key="HillNearBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#66A6E85C"/>
+			<GradientStop Offset="1" Color="#88A8E07A"/>
+		</LinearGradientBrush>
+
+		<!-- ===== Tabs ===== -->
+		<LinearGradientBrush x:Key="TabBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#8AD0F6"/>
+			<GradientStop Offset="0.48" Color="#4DAEEC"/>
+			<GradientStop Offset="0.5" Color="#2F95DE"/>
+			<GradientStop Offset="1" Color="#2380C8"/>
+		</LinearGradientBrush>
+		<LinearGradientBrush x:Key="TabSelectedBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#FFFFFF"/>
+			<GradientStop Offset="1" Color="#EEF8FE"/>
+		</LinearGradientBrush>
+
+		<!-- ===== Round icons along the bottom: glassy blue-green orbs ===== -->
+		<RadialGradientBrush x:Key="IconBrush" Center="50%,50%" GradientOrigin="38%,28%" RadiusX="62%" RadiusY="62%">
+			<GradientStop Offset="0" Color="#E6FAFF"/>
+			<GradientStop Offset="0.35" Color="#7FCBF2"/>
+			<GradientStop Offset="0.75" Color="#2E8AD0"/>
+			<GradientStop Offset="1" Color="#1B64A8"/>
+		</RadialGradientBrush>
+		<LinearGradientBrush x:Key="StripBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+			<GradientStop Offset="0" Color="#D8F4EA"/>
+			<GradientStop Offset="0.15" Color="#A8E0EE"/>
+			<GradientStop Offset="1" Color="#6FBEDC"/>
+		</LinearGradientBrush>
+
+		<!-- ===== Plumbob: a faceted diamond. Four triangles share the middle. ===== -->
+		<StreamGeometry x:Key="PlumbobGeometry">M 10,0 L 20,16 L 10,32 L 0,16 Z</StreamGeometry>
+		<StreamGeometry x:Key="PlumbobTopLeft">M 10,0 L 10,16 L 0,16 Z</StreamGeometry>
+		<StreamGeometry x:Key="PlumbobTopRight">M 10,0 L 20,16 L 10,16 Z</StreamGeometry>
+		<StreamGeometry x:Key="PlumbobBottomLeft">M 0,16 L 10,16 L 10,32 Z</StreamGeometry>
+		<StreamGeometry x:Key="PlumbobBottomRight">M 20,16 L 10,32 L 10,16 Z</StreamGeometry>
+	</Application.Resources>
+
 	<Application.Styles>
 		<FluentTheme />
 
-		<!-- Big white title on the blue background. Your logo replaces this later. -->
-		<Style Selector="TextBlock.title">
-			<Setter Property="FontSize" Value="34"/>
-			<Setter Property="FontWeight" Value="Bold"/>
-			<Setter Property="Foreground" Value="White"/>
-		</Style>
-
-		<!-- Light rounded panel, like the game's own windows -->
-		<Style Selector="Border.panel">
-			<Setter Property="CornerRadius" Value="14"/>
-			<Setter Property="BorderBrush" Value="#7FB2D9"/>
-			<Setter Property="BorderThickness" Value="2"/>
-			<Setter Property="Padding" Value="20"/>
-			<Setter Property="Background">
-				<LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
-					<GradientStop Offset="0" Color="#F7FBFE"/>
-					<GradientStop Offset="1" Color="#CFE4F3"/>
-				</LinearGradientBrush>
-			</Setter>
-		</Style>
-
-		<!-- Spacing between the rows on a page -->
-		<Style Selector="Border.panel Grid > TextBlock.label">
-			<Setter Property="FontWeight" Value="SemiBold"/>
-			<Setter Property="Foreground" Value="#1B4A73"/>
-			<Setter Property="VerticalAlignment" Value="Center"/>
-			<Setter Property="Margin" Value="0,0,0,12"/>
-		</Style>
-		<Style Selector="Border.panel Grid > TextBox, Border.panel Grid > StackPanel, Border.panel Grid > DockPanel">
-			<Setter Property="Margin" Value="0,0,0,12"/>
-		</Style>
+		<!-- ===================== Text ===================== -->
 		<Style Selector="TextBlock.hint">
-			<Setter Property="Foreground" Value="#5A7C99"/>
-			<Setter Property="FontSize" Value="12"/>
-		</Style>
-
-		<!-- Host/Join buttons: dark glass, and the selected one lights up -->
-		<Style Selector="Button.nav">
-			<Setter Property="FontSize" Value="16"/>
-			<Setter Property="Padding" Value="22,8"/>
-			<Setter Property="CornerRadius" Value="16"/>
-		</Style>
-		<Style Selector="Button.nav /template/ ContentPresenter#PART_ContentPresenter">
-			<Setter Property="Background" Value="#33FFFFFF"/>
-			<Setter Property="BorderBrush" Value="#66FFFFFF"/>
-			<Setter Property="BorderThickness" Value="1"/>
-			<Setter Property="Foreground" Value="White"/>
-		</Style>
-		<Style Selector="Button.nav:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-			<Setter Property="Background" Value="#55FFFFFF"/>
-			<Setter Property="Foreground" Value="White"/>
-		</Style>
-		<Style Selector="Button.nav.selected /template/ ContentPresenter#PART_ContentPresenter">
-			<Setter Property="Background" Value="#F7FBFE"/>
-			<Setter Property="Foreground" Value="#1B4A73"/>
-		</Style>
-
-		<!-- The big glossy green button -->
-		<Style Selector="Button.play">
-			<Setter Property="FontSize" Value="18"/>
-			<Setter Property="FontWeight" Value="Bold"/>
-			<Setter Property="Padding" Value="36,12"/>
-			<Setter Property="CornerRadius" Value="22"/>
-		</Style>
-		<Style Selector="Button.play /template/ ContentPresenter#PART_ContentPresenter">
-			<Setter Property="Foreground" Value="White"/>
-			<Setter Property="BorderBrush" Value="#2E7A12"/>
-			<Setter Property="BorderThickness" Value="2"/>
-			<Setter Property="Background">
-				<LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
-					<GradientStop Offset="0" Color="#A6E35F"/>
-					<GradientStop Offset="0.5" Color="#6CC02E"/>
-					<GradientStop Offset="1" Color="#3F9A18"/>
-				</LinearGradientBrush>
-			</Setter>
-		</Style>
-		<Style Selector="Button.play:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-			<Setter Property="Foreground" Value="White"/>
-			<Setter Property="Background">
-				<LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
-					<GradientStop Offset="0" Color="#C2F27F"/>
-					<GradientStop Offset="0.5" Color="#83D63F"/>
-					<GradientStop Offset="1" Color="#4FAE22"/>
-				</LinearGradientBrush>
-			</Setter>
-		</Style>
-		<Style Selector="Button.play:pressed /template/ ContentPresenter#PART_ContentPresenter">
-			<Setter Property="Background" Value="#3F9A18"/>
-		</Style>
-
-		<!-- Dark log pane at the bottom -->
-		<Style Selector="Border.log">
-			<Setter Property="Background" Value="#CC06182C"/>
-			<Setter Property="CornerRadius" Value="10"/>
-			<Setter Property="Padding" Value="10"/>
-		</Style>
-		<Style Selector="SelectableTextBlock.log">
-			<Setter Property="Foreground" Value="#CFE8FF"/>
-			<Setter Property="FontFamily" Value="Consolas, Menlo, DejaVu Sans Mono, monospace"/>
+			<Setter Property="Foreground" Value="{DynamicResource HintBrush}"/>
 			<Setter Property="FontSize" Value="12"/>
 			<Setter Property="TextWrapping" Value="Wrap"/>
+		</Style>
+		<Style Selector="TextBlock.label">
+			<Setter Property="FontWeight" Value="SemiBold"/>
+			<Setter Property="Foreground" Value="{DynamicResource NavyBrush}"/>
+			<Setter Property="VerticalAlignment" Value="Center"/>
+		</Style>
+		<Style Selector="TextBlock.headtext">
+			<Setter Property="FontSize" Value="14"/>
+			<Setter Property="FontWeight" Value="Bold"/>
+			<Setter Property="Foreground" Value="White"/>
+			<Setter Property="VerticalAlignment" Value="Center"/>
+		</Style>
+		<Style Selector="Border.boxhead TextBlock">
+			<Setter Property="Effect">
+				<DropShadowEffect OffsetX="0" OffsetY="1" BlurRadius="1.5" Color="#80103A66"/>
+			</Setter>
+		</Style>
+		<Style Selector="TextBlock.link">
+			<Setter Property="FontSize" Value="11"/>
+			<Setter Property="Foreground" Value="#1C74BE"/>
+			<Setter Property="TextDecorations" Value="Underline"/>
+			<Setter Property="Cursor" Value="Hand"/>
+		</Style>
+		<Style Selector="TextBlock.link:pointerover">
+			<Setter Property="Foreground" Value="#0A4A8C"/>
+		</Style>
+		<Style Selector="TextBlock.sidebartext">
+			<Setter Property="Foreground" Value="#08345E"/>
+			<Setter Property="FontWeight" Value="Bold"/>
+			<Setter Property="FontSize" Value="14"/>
+			<Setter Property="HorizontalAlignment" Value="Center"/>
+		</Style>
+
+		<!-- ===================== Background decorations ===================== -->
+		<Style Selector="Ellipse.bubble">
+			<Setter Property="Fill" Value="{DynamicResource BubbleBrush}"/>
+			<Setter Property="IsHitTestVisible" Value="False"/>
+		</Style>
+
+		<!-- ===================== Panels and boxes ===================== -->
+		<!-- Left column: a glassy blue panel with a bright inner edge -->
+		<Style Selector="Border.sidebar">
+			<Setter Property="Background" Value="{DynamicResource SidebarBrush}"/>
+			<Setter Property="BorderBrush" Value="#E6FFFFFF"/>
+			<Setter Property="BorderThickness" Value="2"/>
+			<Setter Property="CornerRadius" Value="20"/>
+			<Setter Property="Padding" Value="14,12,14,10"/>
+			<Setter Property="ClipToBounds" Value="True"/>
+			<!-- inset: a soft darker rim inside the edge (depth) and a white top line (shine).
+                 outside: a soft blue drop shadow. -->
+			<Setter Property="BoxShadow" Value="inset 0 0 14 0 #55104A80, inset 0 2 0 0 #CCFFFFFF, 0 6 18 0 #55204E7A"/>
+		</Style>
+		<!-- Big right panel: frosted glass -->
+		<Style Selector="Border.mainpanel">
+			<Setter Property="Background" Value="{DynamicResource GlassBrush}"/>
+			<Setter Property="BorderBrush" Value="#F2FFFFFF"/>
+			<Setter Property="BorderThickness" Value="2"/>
+			<Setter Property="CornerRadius" Value="20"/>
+			<Setter Property="Padding" Value="12"/>
+			<Setter Property="ClipToBounds" Value="True"/>
+			<Setter Property="BoxShadow" Value="inset 0 0 18 0 #3388C8EE, inset 0 2 0 0 #FFFFFFFF, 0 6 18 0 #55204E7A"/>
+		</Style>
+		<!-- Sub-box with a blue header. ClipToBounds makes the header follow the rounded corners. -->
+		<Style Selector="Border.box">
+			<Setter Property="Background" Value="{DynamicResource BoxBrush}"/>
+			<Setter Property="BorderBrush" Value="#A8D4EE"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="CornerRadius" Value="12"/>
+			<Setter Property="ClipToBounds" Value="True"/>
+			<Setter Property="BoxShadow" Value="inset 0 0 0 1 #CCFFFFFF, 0 2 6 0 #33103A66"/>
+		</Style>
+		<Style Selector="Border.boxhead">
+			<Setter Property="Background" Value="{DynamicResource HeaderBrush}"/>
+			<Setter Property="Padding" Value="12,5"/>
+			<Setter Property="MinHeight" Value="28"/>
+			<Setter Property="BoxShadow" Value="inset 0 1 0 0 #CCFFFFFF, inset 0 -1 0 0 #66104A80"/>
+		</Style>
+		<Style Selector="Border.separator">
+			<Setter Property="Height" Value="1"/>
+			<Setter Property="Background" Value="{DynamicResource SoftLineBrush}"/>
+		</Style>
+
+		<!-- Log pane: dark glass, blue-teal, so it fits the light look but the text stays readable -->
+		<Style Selector="Border.log">
+			<Setter Property="CornerRadius" Value="12"/>
+			<Setter Property="BorderBrush" Value="#E6FFFFFF"/>
+			<Setter Property="BorderThickness" Value="1.5"/>
+			<Setter Property="Padding" Value="10,6"/>
+			<Setter Property="ClipToBounds" Value="True"/>
+			<Setter Property="BoxShadow" Value="inset 0 1 0 0 #55FFFFFF, inset 0 3 6 0 #66000C1A, 0 3 8 0 #44103A66"/>
+			<Setter Property="Background">
+				<LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+					<GradientStop Offset="0" Color="#E01F6E9E"/>
+					<GradientStop Offset="0.5" Color="#EA15577F"/>
+					<GradientStop Offset="1" Color="#EE124E74"/>
+				</LinearGradientBrush>
+			</Setter>
+		</Style>
+		<Style Selector="SelectableTextBlock.log">
+			<Setter Property="Foreground" Value="#D6F0FF"/>
+			<Setter Property="FontFamily" Value="Consolas, Menlo, DejaVu Sans Mono, Liberation Mono, monospace"/>
+			<Setter Property="FontSize" Value="12"/>
+			<Setter Property="TextWrapping" Value="Wrap"/>
+		</Style>
+
+		<!-- ===================== Round green play button =====================
+             We replace the button's whole template. Layers from back to front:
+             shadow, bezel ring, green sphere, bottom bounce light, top gloss,
+             specular spot, triangle. -->
+		<Style Selector="Button.play">
+			<Setter Property="Width" Value="140"/>
+			<Setter Property="Height" Value="140"/>
+			<Setter Property="Padding" Value="0"/>
+			<Setter Property="HorizontalAlignment" Value="Center"/>
+			<Setter Property="Cursor" Value="Hand"/>
+			<Setter Property="Template">
+				<ControlTemplate>
+					<Panel>
+						<!-- Soft green glow around the button, only visible on hover.
+                             A radial gradient that is clear in the middle (behind the button) and glows just outside it. -->
+						<Ellipse Name="Glow" Margin="0" Opacity="0">
+							<Ellipse.Fill>
+								<RadialGradientBrush Center="50%,50%" GradientOrigin="50%,50%" RadiusX="50%" RadiusY="50%">
+									<GradientStop Offset="0" Color="#00B6F25A"/>
+									<GradientStop Offset="0.8" Color="#00B6F25A"/>
+									<GradientStop Offset="0.9" Color="#CCB6F25A"/>
+									<GradientStop Offset="1" Color="#00B6F25A"/>
+								</RadialGradientBrush>
+							</Ellipse.Fill>
+							<Ellipse.Transitions>
+								<Transitions>
+									<DoubleTransition Property="Opacity" Duration="0:0:0.2"/>
+								</Transitions>
+							</Ellipse.Transitions>
+						</Ellipse>
+
+						<!-- Bezel: the polished ring -->
+						<Ellipse Name="Bezel" Margin="6" Fill="{DynamicResource PlayBezelBrush}">
+							<Ellipse.Effect>
+								<DropShadowEffect OffsetX="0" OffsetY="5" BlurRadius="12" Color="#80304A20"/>
+							</Ellipse.Effect>
+						</Ellipse>
+						<!-- thin dark line between bezel and face -->
+						<Ellipse Margin="14" Fill="#1B4A10"/>
+
+						<!-- The green sphere -->
+						<Ellipse Name="Face" Margin="16" Fill="{DynamicResource PlayFaceBrush}"/>
+
+						<!-- Light bouncing up from the bottom -->
+						<Ellipse Margin="16" Fill="{DynamicResource PlayBounceBrush}"/>
+
+						<!-- Top gloss: a curved white lens on the upper half -->
+						<Ellipse Name="Gloss" Width="86" Height="48" Margin="0,19,0,0"
+                                 VerticalAlignment="Top" HorizontalAlignment="Center"
+                                 Fill="{DynamicResource BubbleGlossBrush}" Opacity="0.9"/>
+
+						<!-- Specular spot -->
+						<Ellipse Width="30" Height="16" Margin="40,26,0,0"
+                                 VerticalAlignment="Top" HorizontalAlignment="Left"
+                                 Fill="{DynamicResource SpecularBrush}" RenderTransform="rotate(-20deg)"/>
+
+						<!-- Triangle: three points. The left margin centres it optically. -->
+						<Path Name="Triangle" Data="M 0,0 L 0,48 L 42,24 Z" Margin="8,0,0,0"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                              Fill="{DynamicResource PlayTriangleBrush}" Stroke="#2E7A1A" StrokeThickness="1"
+                              StrokeJoin="Round">
+							<Path.Effect>
+								<DropShadowEffect OffsetX="0" OffsetY="2" BlurRadius="3" Color="#80143C08"/>
+							</Path.Effect>
+						</Path>
+					</Panel>
+				</ControlTemplate>
+			</Setter>
+		</Style>
+		<Style Selector="Button.play:pointerover /template/ Ellipse#Face">
+			<Setter Property="Fill" Value="{DynamicResource PlayFaceHoverBrush}"/>
+		</Style>
+		<Style Selector="Button.play:pointerover /template/ Ellipse#Glow">
+			<Setter Property="Opacity" Value="1"/>
+		</Style>
+		<Style Selector="Button.play:pressed /template/ Ellipse#Face">
+			<Setter Property="Fill" Value="{DynamicResource PlayFacePressedBrush}"/>
+		</Style>
+		<Style Selector="Button.play:pressed /template/ Path#Triangle">
+			<Setter Property="RenderTransform" Value="scale(0.94)"/>
+		</Style>
+
+		<!-- ===================== Menu buttons =====================
+             The text colour is set on the Button itself (Foreground), and the
+             template's ContentPresenter inherits it, so there is only one place
+             that decides it. All states keep dark text on a light button. -->
+		<Style Selector="Button.menu">
+			<Setter Property="Height" Value="44"/>
+			<Setter Property="HorizontalAlignment" Value="Stretch"/>
+			<Setter Property="HorizontalContentAlignment" Value="Center"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+			<Setter Property="FontSize" Value="15"/>
+			<Setter Property="FontWeight" Value="SemiBold"/>
+			<Setter Property="Foreground" Value="{DynamicResource NavyBrush}"/>
+			<Setter Property="Cursor" Value="Hand"/>
+			<Setter Property="Template">
+				<ControlTemplate>
+					<Panel>
+						<!-- Outer glow, only visible on hover / when selected -->
+						<Border Name="Glow" CornerRadius="16" Margin="2" Background="#88C8F8FF" Opacity="0"
+                                BoxShadow="0 0 14 4 #AA9FE8FF">
+							<Border.Transitions>
+								<Transitions>
+									<DoubleTransition Property="Opacity" Duration="0:0:0.18"/>
+								</Transitions>
+							</Border.Transitions>
+						</Border>
+						<Border Name="Chrome" CornerRadius="14" BorderThickness="1" BorderBrush="#5AA4D8"
+                                Background="{DynamicResource MenuBrush}" ClipToBounds="True"
+                                BoxShadow="inset 0 -3 6 0 #333A8CC8, inset 0 1 0 0 #FFFFFFFF, 0 2 4 0 #44103A66">
+							<Panel>
+								<!-- Curved bubble gloss: a wide ellipse whose bottom edge curves -->
+								<Ellipse Name="Gloss" Height="44" Margin="-14,-24,-14,0" VerticalAlignment="Top"
+                                         Fill="{DynamicResource BubbleGlossBrush}" Opacity="0.85">
+									<Ellipse.Transitions>
+										<Transitions>
+											<DoubleTransition Property="Opacity" Duration="0:0:0.18"/>
+										</Transitions>
+									</Ellipse.Transitions>
+								</Ellipse>
+								<ContentPresenter Name="Label"
+                                                  Content="{TemplateBinding Content}"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+							</Panel>
+						</Border>
+					</Panel>
+				</ControlTemplate>
+			</Setter>
+		</Style>
+		<Style Selector="Button.menu:pointerover /template/ Border#Chrome">
+			<Setter Property="Background" Value="{DynamicResource MenuHoverBrush}"/>
+			<Setter Property="BorderBrush" Value="#2F86C4"/>
+		</Style>
+		<Style Selector="Button.menu:pointerover /template/ Border#Glow">
+			<Setter Property="Opacity" Value="1"/>
+		</Style>
+		<Style Selector="Button.menu:pointerover /template/ Ellipse#Gloss">
+			<Setter Property="Opacity" Value="1"/>
+		</Style>
+		<Style Selector="Button.menu:pressed /template/ Border#Chrome">
+			<Setter Property="BoxShadow" Value="inset 0 3 6 0 #663A8CC8, inset 0 -1 0 0 #CCFFFFFF"/>
+		</Style>
+		<!-- Keyboard focus (Tab key): a navy edge -->
+		<Style Selector="Button.menu:focus-visible /template/ Border#Chrome">
+			<Setter Property="BorderBrush" Value="{DynamicResource NavyBrush}"/>
+			<Setter Property="BorderThickness" Value="2"/>
+		</Style>
+		<!-- "selected" is a class that the code-behind switches on and off (Classes.Set).
+             Selected = white glass with a green tint, green glow, dark green text. -->
+		<Style Selector="Button.menu.selected">
+			<Setter Property="Foreground" Value="{DynamicResource GreenTextBrush}"/>
+		</Style>
+		<Style Selector="Button.menu.selected /template/ Border#Chrome">
+			<Setter Property="Background" Value="{DynamicResource MenuSelectedBrush}"/>
+			<Setter Property="BorderBrush" Value="#4E9A2A"/>
+			<Setter Property="BorderThickness" Value="1.5"/>
+			<Setter Property="BoxShadow" Value="inset 0 -3 6 0 #335CB832, inset 0 1 0 0 #FFFFFFFF, 0 1 3 0 #44103A66"/>
+		</Style>
+		<Style Selector="Button.menu.selected /template/ Border#Glow">
+			<Setter Property="Opacity" Value="1"/>
+			<Setter Property="BoxShadow" Value="0 0 14 4 #99C8F58A"/>
+		</Style>
+
+		<!-- ===================== Small pill button ===================== -->
+		<Style Selector="Button.pill">
+			<Setter Property="Padding" Value="14,4"/>
+			<Setter Property="FontSize" Value="12"/>
+			<Setter Property="FontWeight" Value="SemiBold"/>
+			<Setter Property="Foreground" Value="{DynamicResource NavyBrush}"/>
+			<Setter Property="HorizontalContentAlignment" Value="Center"/>
+			<Setter Property="Cursor" Value="Hand"/>
+			<Setter Property="Template">
+				<ControlTemplate>
+					<Border Name="Chrome" CornerRadius="12" BorderThickness="1" BorderBrush="#4E9ED4"
+                            Background="{DynamicResource PillBrush}" ClipToBounds="True"
+                            BoxShadow="inset 0 -2 3 0 #333A8CC8, inset 0 1 0 0 #FFFFFFFF, 0 1 2 0 #33103A66">
+						<Panel>
+							<Ellipse Height="26" Margin="-8,-15,-8,0" VerticalAlignment="Top"
+                                     Fill="{DynamicResource BubbleGlossBrush}" Opacity="0.8"/>
+							<ContentPresenter Name="Label" Content="{TemplateBinding Content}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+						</Panel>
+					</Border>
+				</ControlTemplate>
+			</Setter>
+		</Style>
+		<Style Selector="Button.pill:pointerover /template/ Border#Chrome">
+			<Setter Property="Background" Value="{DynamicResource PillHoverBrush}"/>
+			<Setter Property="BorderBrush" Value="#2F86C4"/>
+			<Setter Property="BoxShadow" Value="inset 0 -2 3 0 #333A8CC8, inset 0 1 0 0 #FFFFFFFF, 0 0 8 2 #889FE8FF"/>
+		</Style>
+		<Style Selector="Button.pill:pressed /template/ Border#Chrome">
+			<Setter Property="BoxShadow" Value="inset 0 2 4 0 #553A8CC8"/>
+		</Style>
+
+		<!-- Green variant: Classes="pill green" -->
+		<Style Selector="Button.pill.green">
+			<Setter Property="Foreground" Value="White"/>
+		</Style>
+		<Style Selector="Button.pill.green /template/ Border#Chrome">
+			<Setter Property="Background" Value="{DynamicResource GreenPillBrush}"/>
+			<Setter Property="BorderBrush" Value="#2E7D1A"/>
+		</Style>
+		<Style Selector="Button.pill.green:pointerover /template/ Border#Chrome">
+			<Setter Property="Background" Value="{DynamicResource GreenPillHoverBrush}"/>
+			<Setter Property="BorderBrush" Value="#2E7D1A"/>
+			<Setter Property="BoxShadow" Value="inset 0 -2 3 0 #33206010, inset 0 1 0 0 #99FFFFFF, 0 0 8 2 #99B6F26A"/>
+		</Style>
+		<Style Selector="Button.pill.green /template/ ContentPresenter#Label">
+			<Setter Property="Effect">
+				<DropShadowEffect OffsetX="0" OffsetY="1" BlurRadius="1.5" Color="#99205010"/>
+			</Setter>
+		</Style>
+
+		<!-- News rows get a soft hover highlight -->
+		<Style Selector="Grid.newsrow">
+			<Setter Property="Background" Value="Transparent"/>
+			<Setter Property="Cursor" Value="Hand"/>
+		</Style>
+		<Style Selector="Grid.newsrow:pointerover">
+			<Setter Property="Background" Value="#4DBDE8FF"/>
+		</Style>
+
+		<!-- ===================== Tabs (Daily Deal / Mystery Bag / Exchange) ===================== -->
+		<Style Selector="TabControl.tabs">
+			<Setter Property="Padding" Value="0"/>
+			<Setter Property="Background" Value="Transparent"/>
+		</Style>
+		<Style Selector="TabItem">
+			<Setter Property="Margin" Value="0,0,3,0"/>
+			<Setter Property="Padding" Value="12,4"/>
+			<Setter Property="MinHeight" Value="0"/>
+			<Setter Property="FontSize" Value="12"/>
+			<Setter Property="FontWeight" Value="SemiBold"/>
+			<Setter Property="Foreground" Value="White"/>
+			<Setter Property="Cursor" Value="Hand"/>
+			<Setter Property="Template">
+				<ControlTemplate>
+					<Border Name="Tab" CornerRadius="9,9,0,0" Background="{DynamicResource TabBrush}"
+                            BorderBrush="#4E9ED4" BorderThickness="1,1,1,0" ClipToBounds="True">
+						<Panel>
+							<Ellipse Height="26" Margin="-8,-15,-8,0" VerticalAlignment="Top"
+                                     Fill="{DynamicResource BubbleGlossBrush}" Opacity="0.7"/>
+							<ContentPresenter Name="Label" Content="{TemplateBinding Header}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+						</Panel>
+					</Border>
+				</ControlTemplate>
+			</Setter>
+		</Style>
+		<Style Selector="TabItem /template/ ContentPresenter#Label">
+			<Setter Property="Effect">
+				<DropShadowEffect OffsetX="0" OffsetY="1" BlurRadius="1.5" Color="#80103A66"/>
+			</Setter>
+		</Style>
+		<Style Selector="TabItem:selected">
+			<Setter Property="Foreground" Value="{DynamicResource NavyBrush}"/>
+		</Style>
+		<Style Selector="TabItem:selected /template/ ContentPresenter#Label">
+			<Setter Property="Effect" Value="{x:Null}"/>
+		</Style>
+		<Style Selector="TabItem:selected /template/ Border#Tab">
+			<Setter Property="Background" Value="{DynamicResource TabSelectedBrush}"/>
+			<Setter Property="BorderBrush" Value="#A8D4EE"/>
+		</Style>
+		<Style Selector="TabItem:pointerover:not(:selected) /template/ Border#Tab">
+			<Setter Property="Background" Value="#A6E0FA"/>
+		</Style>
+
+		<!-- Placeholder thumbnail: a little glossy tile -->
+		<Style Selector="Border.thumb">
+			<Setter Property="Height" Value="62"/>
+			<Setter Property="CornerRadius" Value="9"/>
+			<Setter Property="BorderBrush" Value="#8CC4E6"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="ClipToBounds" Value="True"/>
+			<Setter Property="BoxShadow" Value="inset 0 0 0 1 #CCFFFFFF, 0 1 3 0 #33103A66"/>
+			<Setter Property="Background">
+				<LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+					<GradientStop Offset="0" Color="#F4FCFF"/>
+					<GradientStop Offset="0.5" Color="#CBEBFB"/>
+					<GradientStop Offset="1" Color="#8FCFF0"/>
+				</LinearGradientBrush>
+			</Setter>
+		</Style>
+
+		<!-- ===================== Round icons in the bottom strip ===================== -->
+		<Style Selector="Border.icon">
+			<Setter Property="Width" Value="28"/>
+			<Setter Property="Height" Value="28"/>
+			<Setter Property="CornerRadius" Value="14"/>
+			<Setter Property="BorderBrush" Value="#E6FFFFFF"/>
+			<Setter Property="BorderThickness" Value="1.5"/>
+			<Setter Property="Background" Value="{DynamicResource IconBrush}"/>
+			<Setter Property="BoxShadow" Value="inset 0 -2 4 0 #66103A66, 0 2 4 0 #55103A66"/>
+			<Setter Property="Cursor" Value="Hand"/>
+			<Setter Property="ClipToBounds" Value="True"/>
+		</Style>
+		<Style Selector="Border.icon:pointerover">
+			<Setter Property="BorderBrush" Value="#FFFFFFFF"/>
+			<Setter Property="BoxShadow" Value="inset 0 -2 4 0 #66103A66, 0 0 10 3 #AA9FE8FF"/>
+		</Style>
+		<Style Selector="Border.icon Path">
+			<Setter Property="Fill" Value="White"/>
+			<Setter Property="Stretch" Value="Uniform"/>
+			<Setter Property="Width" Value="12"/>
+			<Setter Property="Height" Value="12"/>
+			<Setter Property="HorizontalAlignment" Value="Center"/>
+			<Setter Property="VerticalAlignment" Value="Center"/>
+		</Style>
+		<Style Selector="Border.icon TextBlock">
+			<Setter Property="Foreground" Value="White"/>
+			<Setter Property="FontWeight" Value="Bold"/>
+			<Setter Property="FontSize" Value="13"/>
+			<Setter Property="HorizontalAlignment" Value="Center"/>
+			<Setter Property="VerticalAlignment" Value="Center"/>
+		</Style>
+
+		<!-- ===================== Form controls inside the forms ===================== -->
+		<Style Selector="TextBox">
+			<Setter Property="CornerRadius" Value="8"/>
+			<Setter Property="BorderBrush" Value="#8CC4E6"/>
+			<Setter Property="Background" Value="#F7FCFF"/>
+		</Style>
+		<Style Selector="ComboBox">
+			<Setter Property="CornerRadius" Value="8"/>
+			<Setter Property="BorderBrush" Value="#8CC4E6"/>
 		</Style>
 	</Application.Styles>
 </Application>

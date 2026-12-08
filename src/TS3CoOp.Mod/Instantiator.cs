@@ -20,6 +20,7 @@ namespace TS3CoOp
         private static int sLastCommand = 0;
         private static bool sPumping = false;   // is our real-time timer running?
         private static int sLastFollowSeq = 0;  // the last host state we copied
+        private static string sLastSaveName = null;   // the save name we last told the bridge
 
         private static void OnWorldLoadFinished(object sender, EventArgs e)
         {
@@ -28,6 +29,7 @@ namespace TS3CoOp
                 sCounter = 0;
                 sLastCommand = 0;
                 sLastFollowSeq = 0;
+                sLastSaveName = null;   // so the first pump writes the name into the new mailbox
                 Mailbox.Init();
 
                 AlarmManager.Global.AddAlarm(1f, TimeUnit.Minutes, new AlarmTimerCallback(ShowHello),
@@ -74,6 +76,10 @@ namespace TS3CoOp
             int command = Mailbox.ReadInt(Mailbox.CommandOffset);
             if (command == sLastCommand) return;
 
+            // Only show chat in live mode proper. A notification during the lot picker, CAS or a menu can jam that screen.
+            // We don't ack it yet, so it stays waiting in the mailbox and shows up as soon as we're back in live mode.
+            if (!(Sims3.Gameplay.GameStates.GetInWorldSubState() is Sims3.Gameplay.LiveModeState)) return;
+
             sLastCommand = command;
             int length = Mailbox.ReadInt(Mailbox.LengthOffset);
             if (length < 0 || length > Mailbox.MaxText) length = 0;   // never trust what comes in from outside
@@ -86,7 +92,8 @@ namespace TS3CoOp
         private static void StartPump()
         {
             sPumping = true;
-            Simulator.AddObject(new Sims3.Gameplay.OneShotFunctionTask(new Sims3.Gameplay.Function(Pump),
+            // The UI version: the Gameplay one counts as a running UI task, which blocks the game's own "Let's play" task.
+            Simulator.AddObject(new Sims3.UI.OneShotFunctionTask(new Sims3.UI.Function(Pump),
                 StopWatch.TickStyles.Seconds, 0.5f));
         }
 
@@ -96,6 +103,7 @@ namespace TS3CoOp
             try
             {
                 PublishState();
+                PublishSaveName();
                 CheckMessages();
                 ApplyFollow();
             }
@@ -106,7 +114,8 @@ namespace TS3CoOp
                 return;
             }
             // A one-shot task runs once, so schedule the next one.
-            Simulator.AddObject(new Sims3.Gameplay.OneShotFunctionTask(new Sims3.Gameplay.Function(Pump),
+            // The UI version: the Gameplay one counts as a running UI task, which blocks the game's own "Let's play" task.
+            Simulator.AddObject(new Sims3.UI.OneShotFunctionTask(new Sims3.UI.Function(Pump),
                 StopWatch.TickStyles.Seconds, 0.5f));
         }
 
@@ -143,6 +152,23 @@ namespace TS3CoOp
                 Sims3.Gameplay.Gameflow.SetGameSpeed(wanted, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
         }
 
+        // Tells the bridge which save is loaded: "Name.sims3", or "World.world" for a new world that hasn't been saved yet.
+        private static void PublishSaveName()
+        {
+            string name = null;
+            Sims3.UI.IOptionsModel options = Sims3.UI.Responder.Instance.OptionsModel;
+            if (options != null) name = options.SaveName;
+            if (name == null || name.Length == 0) name = Sims3.Gameplay.GameStates.LoadFileName;
+            if (name == null) name = "";
+
+            int colon = name.IndexOf(':');   // on vacation it's "Name.sims3:China_0x...", and we only want the home save
+            if (colon >= 0) name = name.Substring(0, colon);
+
+            if (name == sLastSaveName) return;   // only write when it changes
+            sLastSaveName = name;
+            Mailbox.WriteSaveName(name);
+        }
+
         // Writes the time, speed and pause state into the mailbox for the bridge.
         private static void PublishState()
         {
@@ -160,6 +186,23 @@ namespace TS3CoOp
         private static void ShowHello()
         {
             StyledNotification.Show(new StyledNotification.Format("TS3Co-Op is running!",
+                StyledNotification.NotificationStyle.kSystemMessage));
+            ShowSimIds();
+        }
+
+        // Test: list the active household's Sims with their game IDs, so we can compare both PCs.
+        private static void ShowSimIds()
+        {
+            Sims3.Gameplay.CAS.Household household = Sims3.Gameplay.CAS.Household.ActiveHousehold;
+            if (household == null) return;
+
+            System.Text.StringBuilder text = new System.Text.StringBuilder("Sim IDs:");
+            foreach (Sims3.Gameplay.CAS.SimDescription sim in household.SimDescriptions)
+            {
+                text.Append("\n" + sim.FullName + " = " + sim.SimDescriptionId);
+            }
+
+            StyledNotification.Show(new StyledNotification.Format(text.ToString(),
                 StyledNotification.NotificationStyle.kSystemMessage));
         }
 

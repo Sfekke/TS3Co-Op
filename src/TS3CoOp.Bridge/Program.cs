@@ -13,7 +13,7 @@ namespace TS3CoOp.Bridge
     {
         // Must match Mailbox.cs in the mod
         static readonly byte[] Marker = Encoding.ASCII.GetBytes("TS3COOP!MAILBOX1");
-        const int MailboxVersion = 5;
+        const int MailboxVersion = 6;
         const int VersionOffset = 16;
         const int CounterOffset = 20;
         const int CommandOffset = 24;
@@ -34,6 +34,11 @@ namespace TS3CoOp.Bridge
         const int FollowTicksLowOffset = 164;
         const int FollowTicksHighOffset = 168;
         const int FollowSpeedOffset = 172;
+        const int SaveSeqOffset = 176;        // the loaded save's name, written by the mod
+        const int SaveLengthOffset = 180;     // in characters
+        const int SaveTextOffset = 184;       // UTF-16
+        const int MaxSaveChars = 64;
+        const int MailboxSize = 312;          // the whole mailbox
 
         // Messages waiting to go into the game. The network thread adds them, the main loop delivers them.
         static readonly ConcurrentQueue<string> inbox = new ConcurrentQueue<string>();
@@ -79,10 +84,11 @@ namespace TS3CoOp.Bridge
             if (game == IntPtr.Zero) { Console.WriteLine("No running game with a mailbox found. Is a save loaded?"); return; }
             Console.WriteLine("Mailbox at 0x" + address.ToString("X8") + ". Press M to chat (Ctrl+C to stop):");
 
-            byte[] box = new byte[HeaderSize];
+            byte[] box = new byte[MailboxSize];
             int session = 0;
             int lastSent = 0;   // the command number we last wrote into the mailbox
             int lastSeq = 0;    // the last game state we sent to the server
+            int lastSaveSeq = 0;   // the last save name we showed
             int followSeq = 0;  // goes up every time we tell the mod what to follow
             HostState? lastFollowed = null;   // the last host state we passed on
             while (true)
@@ -101,6 +107,7 @@ namespace TS3CoOp.Bridge
                 {
                     session = current;
                     lastSent = BitConverter.ToInt32(box, CommandOffset);   // a new mailbox starts its own count
+                    lastSaveSeq = 0;                                        // and its own save name count
                     Console.WriteLine("\nSession " + session.ToString("X8") + " (new world load)");
                 }
                 // The game's state: the time is split over two ints, low half first.
@@ -108,6 +115,14 @@ namespace TS3CoOp.Bridge
                 int speed = BitConverter.ToInt32(box, SpeedOffset);
                 int flags = BitConverter.ToInt32(box, FlagsOffset);
                 int seq = BitConverter.ToInt32(box, StateSeqOffset);
+
+                // The mod tells us which save is loaded. Show it whenever it changes.
+                int saveSeq = BitConverter.ToInt32(box, SaveSeqOffset);
+                if (saveSeq != 0 && saveSeq != lastSaveSeq)
+                {
+                    lastSaveSeq = saveSeq;
+                    Console.WriteLine("\nSave: " + ReadSaveName(box));
+                }
 
                 // The host sends every new state. Seq 0 means the mod hasn't written one yet.
                 if (isHost && net != null && seq != 0 && seq != lastSeq)
@@ -263,6 +278,13 @@ namespace TS3CoOp.Bridge
             Write(game, address + FollowTicksHighOffset, BitConverter.GetBytes((int)(ticks >> 32)));
             Write(game, address + FollowSpeedOffset, BitConverter.GetBytes(speed));
             Write(game, address + FollowSeqOffset, BitConverter.GetBytes(seq));
+        }
+
+        static string ReadSaveName(byte[] box)
+        {
+            int length = BitConverter.ToInt32(box, SaveLengthOffset);
+            if (length < 0 || length > MaxSaveChars) return "?";   // never trust what comes in from outside
+            return length == 0 ? "(none)" : Encoding.Unicode.GetString(box, SaveTextOffset, length * 2);
         }
 
         static string FormatTicks(long ticks)

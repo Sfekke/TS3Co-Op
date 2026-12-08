@@ -11,8 +11,8 @@ namespace TS3CoOp
         // Static, so it lives as long as the game runs and isn't garbage collected.
         public static byte[] Buffer;
 
-        public const int Size = 176;
-        public const int Version = 5;
+        public const int Size = 312;
+        public const int Version = 6;
 
         public const int VersionOffset = 16;
         public const int CounterOffset = 20;
@@ -38,6 +38,13 @@ namespace TS3CoOp
         public const int FollowTicksHighOffset = 168;
         public const int FollowSpeedOffset = 172;
 
+        // The name of the loaded save, written by the mod. Seq is written last.
+        public const int SaveSeqOffset = 176;
+        public const int SaveLengthOffset = 180;   // in characters
+        public const int SaveTextOffset = 184;     // UTF-16, two bytes per character
+        public const int MaxSaveChars = 64;
+        private static int sSaveSeq = 0;
+
         public const int FlagClockPaused = 1;   // the player paused the clock
         public const int FlagGamePaused = 2;    // the game itself paused (a dialog, Edit Town, ...)
         public const int FlagSpeedLocked = 4;   // the game doesn't allow speed changes right now (CAS, options, ...)
@@ -62,6 +69,7 @@ namespace TS3CoOp
             WriteInt(VersionOffset, Version);
             WriteInt(CounterOffset, 0);
             sStateSeq = 0;   // 0 means "no state yet", so the bridge never mistakes an empty mailbox for "paused at tick 0"
+            sSaveSeq = 0;
 
             // New random ID for every world load. Local bookkeeping only, never used for security.
             WriteInt(SessionOffset, new Random().Next(1, int.MaxValue));
@@ -76,6 +84,21 @@ namespace TS3CoOp
             WriteInt(FlagsOffset, flags);
             sStateSeq++;
             WriteInt(StateSeqOffset, sStateSeq);
+        }
+
+        // The name of the loaded save, for the bridge. Text first, then the length, and the sequence number last.
+        public static void WriteSaveName(string name)
+        {
+            int length = name.Length < MaxSaveChars ? name.Length : MaxSaveChars;
+            for (int i = 0; i < length; i++)
+            {
+                char c = name[i];
+                Buffer[SaveTextOffset + i * 2] = (byte)c;              // low byte first, like WriteInt
+                Buffer[SaveTextOffset + i * 2 + 1] = (byte)(c >> 8);
+            }
+            WriteInt(SaveLengthOffset, length);
+            sSaveSeq++;
+            WriteInt(SaveSeqOffset, sSaveSeq);
         }
 
         public static int ReadInt(int offset)
