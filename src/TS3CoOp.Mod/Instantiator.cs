@@ -33,7 +33,7 @@ namespace TS3CoOp
         private const float kToleranceMinutes = 0.5f;        // inside this nobody corrects anything: TS3 drifts a little on its own (a bit more is allowed at high speed)
         private const float kToleranceMinutesPaused = 0.2f;  // while the host is paused there is no network delay to allow for
         private const float kMaxHoldMinutes = 3f;            // ahead by more than this: only report it. Pausing for longer than a few seconds is worse than the drift
-        private const float kMaxCatchUpMinutes = 30f;        // behind by more than this: only report it, that's a job for rejoining
+        private const float kMaxCatchUpMinutes = 240f;       // behind by more than this: only report it. A returning host can be hours behind (1 real minute in build/buy = 1 sim hour at 1x)
         private static int sSyncMode = 0;                    // one of the Mailbox.Sync... values
         private static DateTime sLastFollowAt = DateTime.Now;   // when a new host state last arrived
 
@@ -45,7 +45,7 @@ namespace TS3CoOp
         // Interactions from the other player wait here while our clock is being corrected, and run once we're in step again.
         private static System.Collections.Generic.List<string> sReplayQueue = new System.Collections.Generic.List<string>();
         private static System.Collections.Generic.List<DateTime> sReplayQueueTimes = new System.Collections.Generic.List<DateTime>();
-        private const double kMaxReplayWaitSeconds = 10.0;   // older than this and the moment has passed: drop it
+        private const double kMaxReplayWaitSeconds = 60.0;   // queued entries can wait a while (a pause, a long interaction ahead). Older: drop it
 
         // Interactions that open CAS or a shopping screen. Replaying one would pull the other player into that screen too,
         // so the puppet just walks over to the object instead. Matched against the definition's type name, e.g. "...Mirror+ChangeAppearance+Definition".
@@ -65,12 +65,42 @@ namespace TS3CoOp
         // Autonomous actions stay local for now: both games still run autonomy on the same Sims, so sending them would double everything.
         private static bool kSendAutonomous = false;
 
+        // Queue sync. We watch every Sim's whole queue, not just what it's doing now: an interaction is sent the moment it's queued,
+        // and a cancel is sent when one we sent gets cancelled (still waiting in the queue, or while running).
+        private static System.Collections.Generic.Dictionary<ulong, System.Collections.Generic.List<ulong>> sQueueSeen =
+            new System.Collections.Generic.Dictionary<ulong, System.Collections.Generic.List<ulong>>();   // SimDescriptionId -> interaction Ids seen last pump
+        private static System.Collections.Generic.Dictionary<ulong, Sims3.Gameplay.Interactions.InteractionInstance> sSentInteractions =
+            new System.Collections.Generic.Dictionary<ulong, Sims3.Gameplay.Interactions.InteractionInstance>();   // what we sent, by its Id
+        private static System.Collections.Generic.Dictionary<ulong, bool> sCancelsSent =
+            new System.Collections.Generic.Dictionary<ulong, bool>();   // sent interactions whose cancel we already sent
+        // Receiving side: "senderSimId:senderInteractionId" -> the replay we queued for it, so a cancel finds it.
+        private static System.Collections.Generic.Dictionary<string, Sims3.Gameplay.Interactions.InteractionInstance> sReplayedBySender =
+            new System.Collections.Generic.Dictionary<string, Sims3.Gameplay.Interactions.InteractionInstance>();
+
         // The object table, built once per world load. NetId = a hash of the object's key, so both PCs get the same number.
         private static System.Collections.Generic.Dictionary<ulong, Sims3.SimIFace.ObjectGuid> sObjectsByNetId =
             new System.Collections.Generic.Dictionary<ulong, Sims3.SimIFace.ObjectGuid>();   // NetId -> the local object's ObjectId
         private static System.Collections.Generic.Dictionary<ulong, ulong> sNetIdByObjectId =
             new System.Collections.Generic.Dictionary<ulong, ulong>();   // local ObjectId.Value -> NetId
         private static bool sObjectTableBuilt = false;
+
+        // Save transfer (a player joins, or a client drifted too far): the server pauses everyone, the host saves, the others load it.
+        private static bool sHold = false;                 // the server says: stay paused until everyone has the save
+        private static int sSpeedBeforeHold = -1;          // the speed to go back to afterwards, if we're the clock
+        private static string sJoinQuestion = null;        // host: "count|names|again", waiting to be shown
+        private static bool sAskOpen = false;              // host: the join question is on screen
+        private static bool sSavePending = false;          // host: the server asked us to save
+        private static bool sSaveRunning = false;          // host: our save task is busy
+        private static int sSaveTries = 0;
+        private static DateTime sSaveRetryAt = DateTime.MinValue;
+        private const int kMaxSaveTries = 6;               // 6 tries, 5 seconds apart, then we tell the server it failed
+        private static string sLoadFile = null;            // a fresh save the bridge unpacked for us
+        private static string sHouseholdTodo = null;       // client: "id|name|used=a,b" from the server ("||used=..." = ask the player)
+        private static ulong sReportedHousehold = 0;       // the active household we last told the server about
+        private static string sPlayersText = null;         // map tags: "name=householdId,..." from the server
+        private static bool sPlayersChanged = false;
+        private static System.Collections.Generic.List<Sims3.Gameplay.MapTags.MapTag> sPlayerTags =
+            new System.Collections.Generic.List<Sims3.Gameplay.MapTags.MapTag>();   // the tags we added, so we can take them away again
 
         private static void OnWorldLoadFinished(object sender, EventArgs e)
         {
@@ -91,6 +121,21 @@ namespace TS3CoOp
                 sReplayQueueTimes.Clear();
                 sLastInteractionIds.Clear();   // new world, start watching interactions from scratch
                 sReplayedGroups.Clear();
+                sQueueSeen.Clear();
+                sSentInteractions.Clear();
+                sCancelsSent.Clear();
+                sReplayedBySender.Clear();
+                sHold = false;
+                sSpeedBeforeHold = -1;
+                sJoinQuestion = null;
+                sAskOpen = false;
+                sSavePending = false;
+                sSaveRunning = false;
+                sLoadFile = null;
+                sHouseholdTodo = null;
+                sReportedHousehold = 0;
+                sPlayersText = null;   // tags don't live in the save; the server sends the list again after the load
+                sPlayerTags.Clear();
                 ClearObjectTable();   // new world, build the table again
                 Mailbox.Init();
 
@@ -169,8 +214,11 @@ namespace TS3CoOp
                 sPumpCount++;
                 PublishState();
                 if (sPumpCount % 5 == 0) PublishSaveName();   // the name hardly ever changes, so twice a second is plenty
+                if (sPumpCount % 5 == 0) ReportActiveHousehold();
+                if (sPlayersChanged || sPumpCount % 50 == 0) RefreshPlayerTags();   // every 5 s too: the game rebuilds its tags now and then
                 CheckMessages();
-                ApplyFollow();
+                if (sHold) EnforceHold(); else ApplyFollow();   // during a save transfer we stay paused instead of following
+                CheckSaveAndJoin();
                 BuildObjectTableOnce();
                 CheckInteractions();
                 Mailbox.FlushActions();   // hand the next queued interaction to the bridge, if the slot is free
@@ -205,7 +253,12 @@ namespace TS3CoOp
         private static void ApplyFollow()
         {
             int seq = Mailbox.ReadInt(Mailbox.FollowSeqOffset);
-            if (seq == 0) return;   // we're not following anyone (we're the host)
+            if (seq == 0)
+            {
+                // We're not following anyone: we're the clock (the host, or whoever took over while the host is away).
+                StopFollowing();
+                return;
+            }
 
             // In CAS, build/buy or a menu the speed belongs to the game. Our GameStates call would clear its lock,
             // so wait: we don't remember this seq, so we try again on the next tick and apply it once we're back in live mode.
@@ -253,11 +306,13 @@ namespace TS3CoOp
                 float stop = tolerance * 0.5f;   // once we're correcting, keep going until well inside the band, so we don't flip at its edge
 
                 if (drift > kMaxHoldMinutes || drift < -kMaxCatchUpMinutes) mode = Mailbox.SyncTooFar;
-                else if (drift > tolerance || (sSyncMode == Mailbox.SyncHolding && drift > stop)) mode = Mailbox.SyncHolding;
+                // Ahead while the clock is paused: we're paused too, so there's nothing to hold. Count it as in step,
+                // or replays would wait the whole pause. Once the clock runs again, being ahead means holding, as before.
+                else if (hostSpeed != 0 && (drift > tolerance || (sSyncMode == Mailbox.SyncHolding && drift > stop))) mode = Mailbox.SyncHolding;
                 else if (drift < -tolerance || (sSyncMode == Mailbox.SyncCatchingUp && drift < -stop)) mode = Mailbox.SyncCatchingUp;
 
                 if (mode == Mailbox.SyncHolding) wanted = 0;   // wait for the host to catch up with us
-                else if (mode == Mailbox.SyncCatchingUp) wanted = CatchUpSpeed(hostSpeed);
+                else if (mode == Mailbox.SyncCatchingUp) wanted = CatchUpSpeed(hostSpeed, -drift);
             }
 
             // Safety: a correction (starting or ending a hold or a catch-up) may change our speed at most once a second,
@@ -280,6 +335,21 @@ namespace TS3CoOp
                 Sims3.Gameplay.Gameflow.SetGameSpeed(target, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
         }
 
+        // We just became the clock. If we were pausing or racing to correct our time, go back to the speed we were following,
+        // or we'd stay paused (or at 3x) with nobody left to tell us otherwise.
+        private static void StopFollowing()
+        {
+            sLastFollowSeq = 0;
+            if (sSyncMode == Mailbox.SyncInStep) return;
+            int mode = sSyncMode;
+            SetSyncMode(Mailbox.SyncInStep);
+            bool correcting = mode == Mailbox.SyncHolding || mode == Mailbox.SyncCatchingUp;
+            if (correcting && sLastHostSpeed >= 0 && !Sims3.Gameplay.Gameflow.GameSpeedLocked && GameStates.IsLiveState)
+                Sims3.Gameplay.Gameflow.SetGameSpeed((Sims3.SimIFace.Gameflow.GameSpeed)sLastHostSpeed,
+                    Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
+            sLastHostSpeed = -1;   // so the first state we follow later is applied at once
+        }
+
         // Sim minutes per real second at each speed, roughly: the game runs Normal, Double and Triple at 1x, 3x and 10x.
         private static float SpeedRate(int speed)
         {
@@ -288,10 +358,11 @@ namespace TS3CoOp
             return 1f;
         }
 
-        // How fast to run to catch up: 3x, never 10x for now (10x plus replays is our crash suspect). Never slower than the host.
-        private static int CatchUpSpeed(int hostSpeed)
+        // How fast to run to catch up: 10x while we're more than 3 sim minutes behind, 3x for the last bit. Never slower than the clock.
+        private static int CatchUpSpeed(int hostSpeed, float behindMinutes)
         {
-            return hostSpeed > 2 ? hostSpeed : 2;
+            int speed = behindMinutes > 3f ? 3 : 2;
+            return hostSpeed > speed ? hostSpeed : speed;
         }
 
         // Tells the bridge what the correction is doing, so it can show it. Only writes when it changes.
@@ -369,7 +440,7 @@ namespace TS3CoOp
 
                 foreach (Sims3.Gameplay.CAS.SimDescription simDescription in household.SimDescriptions)
                 {
-                    CheckSimInteraction(simDescription);
+                    CheckSimQueue(simDescription);
                 }
             }
             catch (Exception ex)
@@ -378,26 +449,52 @@ namespace TS3CoOp
             }
         }
 
-        private static void CheckSimInteraction(Sims3.Gameplay.CAS.SimDescription simDescription)
+        // Compares the Sim's queue with what we saw last pump. New entries get reported (and sent), and for the ones we sent:
+        // cancelled = send a cancel. That counts both "still waiting, removed by the player" and "stopped while running".
+        // An entry that simply finished needs nothing: the puppet finishes its copy on its own.
+        private static void CheckSimQueue(Sims3.Gameplay.CAS.SimDescription simDescription)
         {
             if (simDescription == null) return;
-
             Sims3.Gameplay.Actors.Sim sim = simDescription.CreatedSim;
-            if (sim == null || sim.HasBeenDestroyed) return;   // not in the world right now (another lot, travelling...)
-
-            Sims3.Gameplay.Interactions.InteractionInstance interaction = sim.CurrentInteraction;
-
-            // 0 means "nothing worth reporting": idle, or a hidden helper interaction the queue doesn't show either.
-            ulong interactionId = 0;
-            if (interaction != null && !interaction.Hidden) interactionId = interaction.Id;
+            if (sim == null || sim.HasBeenDestroyed || sim.InteractionQueue == null) return;   // not in the world right now
 
             ulong simId = simDescription.SimDescriptionId;
-            ulong lastId;
-            if (!sLastInteractionIds.TryGetValue(simId, out lastId)) lastId = 0;
-            if (interactionId == lastId) return;   // same interaction as last check, nothing new
+            System.Collections.Generic.List<ulong> seen;
+            if (!sQueueSeen.TryGetValue(simId, out seen)) seen = new System.Collections.Generic.List<ulong>();
+            System.Collections.Generic.List<ulong> now = new System.Collections.Generic.List<ulong>();
 
-            sLastInteractionIds[simId] = interactionId;
-            if (interactionId == 0) return;   // it ended, so don't announce "idle"
+            foreach (Sims3.Gameplay.Interactions.InteractionInstance entry in sim.InteractionQueue.InteractionList)
+            {
+                if (entry == null || entry.Hidden) continue;   // hidden helpers: the queue doesn't show them either
+                now.Add(entry.Id);
+                if (!seen.Contains(entry.Id)) ReportNewInteraction(simDescription, entry);
+                if (entry.Cancelled) SendCancel(simId, entry.Id);   // cancelled, still on its way out: tell the others right away
+            }
+            foreach (ulong id in seen)
+            {
+                if (now.Contains(id)) continue;
+                Sims3.Gameplay.Interactions.InteractionInstance gone;
+                if (!sSentInteractions.TryGetValue(id, out gone)) continue;
+                if (gone.Cancelled) SendCancel(simId, id);
+                sSentInteractions.Remove(id);
+                sCancelsSent.Remove(id);
+            }
+            sQueueSeen[simId] = now;
+        }
+
+        // Only for interactions we sent. Our replays aren't in sSentInteractions, so cancelling one never echoes back.
+        private static void SendCancel(ulong simId, ulong interactionId)
+        {
+            if (!sSentInteractions.ContainsKey(interactionId) || sCancelsSent.ContainsKey(interactionId)) return;
+            sCancelsSent[interactionId] = true;
+            Mailbox.QueueAction("AC|" + simId + "|" + interactionId);   // "AC|actor|the sender's interaction Id"
+        }
+
+        // A new entry in one of our Sims' queues: show it, and send it unless it's one of our replays.
+        private static void ReportNewInteraction(Sims3.Gameplay.CAS.SimDescription simDescription, Sims3.Gameplay.Interactions.InteractionInstance interaction)
+        {
+            if (interaction == null) return;
+            ulong simId = simDescription.SimDescriptionId;
 
             // What the queue shows the player.
             string interactionName = interaction.GetInteractionNameForUI();
@@ -690,11 +787,12 @@ namespace TS3CoOp
                 variant = VariantKey(definition);
             }
 
-            // "A2|actor|kind|target|autonomous|definition type|variant". A2 = action message, version 2.
-            string text = "A2|" + actorId + "|" + kind + "|" + targetId + "|"
-                + (interaction.Autonomous ? "1" : "0") + "|" + definition.GetType().FullName + "|" + variant;
+            // "A3|actor|kind|target|autonomous|definition type|variant|interaction Id". A3 = A2 plus our Id, so a cancel can point at it.
+            string text = "A3|" + actorId + "|" + kind + "|" + targetId + "|"
+                + (interaction.Autonomous ? "1" : "0") + "|" + definition.GetType().FullName + "|" + variant + "|" + interaction.Id;
             if (text.Length > Mailbox.MaxActionText) return "[not sent: message too long]";
             Mailbox.QueueAction(text);
+            sSentInteractions[interaction.Id] = interaction;   // so we notice when it gets cancelled
             return "";
         }
 
@@ -722,8 +820,237 @@ namespace TS3CoOp
             return Convert.ToInt32(value).ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        // Did the other player's bridge leave us an interaction? We take it right away (so the bridge can send the next one),
-        // but only replay it while our clock is in step. While we're pausing, racing or too far off, it waits in line.
+        // ---- Save transfer ----
+
+        // A line from the server: HOLD|1/0, ASK|count|names|again, SAVE (and in Part 2: LOAD|file, HOUSEHOLD|name).
+        private static void HandleControl(string text)
+        {
+            string[] parts = text.Split(new char[] { '|' }, 2);
+            string kind = parts[0];
+            string rest = parts.Length > 1 ? parts[1] : "";
+            if (kind == "HOLD")
+            {
+                if (rest == "1" && !sHold) { sHold = true; sSpeedBeforeHold = (int)sLastLiveSpeed; }
+                else if (rest == "0" && sHold) EndHold();
+            }
+            else if (kind == "ASK") sJoinQuestion = rest;
+            else if (kind == "SAVE") { sSavePending = true; sSaveTries = 0; sSaveRetryAt = DateTime.MinValue; }
+            else if (kind == "LOAD" && (rest == "TS3CoOp_Session.sims3" || rest == "TS3CoOp_Resync.sims3")) sLoadFile = rest;   // only our own two folders
+            else if (kind == "HOUSEHOLD") sHouseholdTodo = rest;
+            else if (kind == "PLAYERS") { sPlayersText = rest; sPlayersChanged = true; }
+        }
+
+        // Stay paused. Not while the game owns the speed (CAS, build/buy, a dialog): our GameStates call would clear its lock.
+        private static void EnforceHold()
+        {
+            if (Sims3.Gameplay.Gameflow.GameSpeedLocked || !GameStates.IsLiveState) return;
+            if (Sims3.Gameplay.Gameflow.CurrentGameSpeed != Sims3.SimIFace.Gameflow.GameSpeed.Pause)
+                Sims3.Gameplay.Gameflow.SetGameSpeed(Sims3.SimIFace.Gameflow.GameSpeed.Pause, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
+        }
+
+        // The hold is over. The clock goes back to its old speed, a follower simply follows the clock again.
+        private static void EndHold()
+        {
+            sHold = false;
+            bool clock = Mailbox.ReadInt(Mailbox.FollowSeqOffset) == 0;
+            if (clock && sSpeedBeforeHold > 0 && !Sims3.Gameplay.Gameflow.GameSpeedLocked && GameStates.IsLiveState)
+                Sims3.Gameplay.Gameflow.SetGameSpeed((Sims3.SimIFace.Gameflow.GameSpeed)sSpeedBeforeHold, Sims3.Gameplay.Gameflow.SetGameSpeedContext.GameStates);
+            sSpeedBeforeHold = -1;
+            sLastFollowSeq = 0;   // apply the clock's next state at once
+            sLastHostSpeed = -1;
+        }
+
+        // Every pump: start the job that's due, each in its own task so a dialog or a save never blocks the pump.
+        private static void CheckSaveAndJoin()
+        {
+            if (sJoinQuestion != null && !sAskOpen) { sAskOpen = true; StartTask(new Sims3.UI.Function(AskJoin)); }
+            if (sSavePending && !sSaveRunning && DateTime.Now >= sSaveRetryAt) { sSaveRunning = true; StartTask(new Sims3.UI.Function(SaveForJoin)); }
+            if (sLoadFile != null) StartTask(new Sims3.UI.Function(LoadFreshSave));
+            if (sHouseholdTodo != null && Sims3.UI.UIManager.GetModalWindow() == null) StartTask(new Sims3.UI.Function(SetUpHousehold));
+        }
+
+        private static void StartTask(Sims3.UI.Function function)
+        {
+            Simulator.AddObject(new Sims3.UI.OneShotFunctionTask(function, StopWatch.TickStyles.Milliseconds, 1f));
+        }
+
+        // Host: someone wants in. One player: Yes / No / Wait for more. Several, or asked again: Let them in now / Keep waiting / Refuse.
+        private static void AskJoin()
+        {
+            try
+            {
+                string question = sJoinQuestion;
+                sJoinQuestion = null;
+                if (question == null) return;
+                string[] p = question.Split('|');
+                int count;
+                if (p.Length < 3 || !int.TryParse(p[0], out count)) return;   // never trust what comes in from outside
+                string answer;
+                if (count == 1 && p[2] != "1")
+                {
+                    ThreeButtonDialog.ButtonPressed b = ThreeButtonDialog.Show(p[1] + " wants to join. The game saves, and everyone pauses until they're in.",
+                        "Yes", "No", "Wait for more players");
+                    answer = b == ThreeButtonDialog.ButtonPressed.FirstButton ? "yes" : b == ThreeButtonDialog.ButtonPressed.SecondButton ? "no" : "wait";
+                }
+                else
+                {
+                    ThreeButtonDialog.ButtonPressed b = ThreeButtonDialog.Show(count + " players waiting: " + p[1],
+                        "Let them in now", "Keep waiting", "Refuse");
+                    answer = b == ThreeButtonDialog.ButtonPressed.FirstButton ? "yes" : b == ThreeButtonDialog.ButtonPressed.SecondButton ? "wait" : "no";
+                }
+                Mailbox.QueueAction("C|JOIN|" + answer);
+            }
+            catch (Exception ex) { ShowError(ex); }
+            finally { sAskOpen = false; }
+        }
+
+        // Host: save quietly under the current name, then tell the server which folder to send. Retries a few times if the game says "not now".
+        private static void SaveForJoin()
+        {
+            string why = null;
+            try
+            {
+                Sims3.UI.IOptionsModel options = Sims3.UI.Responder.Instance.OptionsModel;
+                why = SaveBlocker(options);
+                if (why == null)
+                {
+                    if (options.SaveName == null || options.SaveName.Length == 0) options.SaveName = GameStates.LoadFileName;
+                    if (options.SaveGame(true, true, false))   // synchronous, under SaveName, no "save as" dialog
+                    {
+                        sSavePending = false;
+                        Mailbox.QueueAction("C|SAVED|" + options.SaveName);
+                        return;
+                    }
+                    why = "the game didn't save";
+                }
+            }
+            catch (Exception ex) { why = ex.GetType().Name; }
+            finally { sSaveRunning = false; }
+
+            sSaveTries++;
+            if (sSaveTries < kMaxSaveTries) { sSaveRetryAt = DateTime.Now.AddSeconds(5); return; }
+            sSavePending = false;
+            Mailbox.QueueAction("C|SAVEFAIL|" + why);
+            Notify("Couldn't save for the other players: " + why);
+        }
+
+        // Why we can't save right now, or null if we can.
+        private static string SaveBlocker(Sims3.UI.IOptionsModel options)
+        {
+            if (options == null) return "no options model";
+            if (!GameStates.IsInWorld()) return "not in a world";
+            if (GameStates.HasTravelData) return "on vacation";
+            if (Sims3.SimIFace.Gameflow.SaveIsDisabled) return "saving is off right now";
+            if (options.SaveGameInProgress) return "already saving";
+            if (!GameStates.IsLiveState) return "not in live mode";
+            if (Sims3.UI.UIManager.GetModalWindow() != null) return "a dialog is open";
+            if (Sims3.UI.ScreenGrabController.InProgress) return "taking a picture";
+            if (!options.CanSaveGame()) return "the game says not now";
+            return null;
+        }
+
+        // Client: load the fresh save in game, like the game's own "reload this world" does. If the game doesn't know the folder yet,
+        // tell the player to load it from the main menu (the others stay paused until it's loaded, at most 5 minutes).
+        private static void LoadFreshSave()
+        {
+            string file = sLoadFile;
+            sLoadFile = null;
+            if (file == null) return;
+            try
+            {
+                Sims3.UI.GameEntry.SaveGameMetadata info = new Sims3.UI.GameEntry.SaveGameMetadata();
+                info.mSaveFile = file;
+                if (!Sims3.UI.Responder.Instance.MainMenuModel.GetSaveFileDetails(ref info))
+                {
+                    Notify("A fresh save from the host is ready. Save nothing, quit to the main menu and load " + file + ".");
+                    return;
+                }
+                Sims3.UI.Responder.Instance.OptionsModel.SaveName = file;   // so a later save goes into this folder, not the old one
+                GameStates.TransitionToGameStateReloadWorld(file, info, InWorldState.SubState.LiveMode, true);
+            }
+            catch (Exception ex)
+            {
+                Notify("Couldn't load the fresh save. Quit to the main menu and load " + file + ".");
+                ShowError(ex);
+            }
+        }
+
+        // Tells the server which household we have active (only when it changes), so nobody else can pick it.
+        private static void ReportActiveHousehold()
+        {
+            Sims3.Gameplay.CAS.Household active = Sims3.Gameplay.CAS.Household.ActiveHousehold;
+            ulong id = active != null ? active.HouseholdId : 0;
+            if (id == 0 || id == sReportedHousehold) return;
+            sReportedHousehold = id;
+            Mailbox.QueueAction("C|ACTIVE|" + id);
+        }
+
+        // Client: make our own household the active one, so the host's Sims become puppets here.
+        // "id|name|used=...": switch to it. "||used=...": ask once, in game, without the taken ones, and claim it. The server answers
+        // with "id|name" when the claim is OK (and we switch then), or with "||used=..." again when someone else has it.
+        private static void SetUpHousehold()
+        {
+            string todo = sHouseholdTodo;
+            sHouseholdTodo = null;
+            if (todo == null) return;
+            try
+            {
+                string[] p = todo.Split(new char[] { '|' }, 3);
+                string used = p.Length > 2 && p[2].StartsWith("used=", StringComparison.Ordinal) ? "," + p[2].Substring(5) + "," : ",";
+                Sims3.Gameplay.CAS.Household active = Sims3.Gameplay.CAS.Household.ActiveHousehold;
+                if (p[0].Length > 0)
+                {
+                    ulong id;
+                    string name = p.Length > 1 ? p[1] : p[0];
+                    if (!ulong.TryParse(p[0], out id)) return;   // never trust what comes in from outside
+                    Sims3.Gameplay.CAS.Household mine = Sims3.Gameplay.CAS.Household.Find(id);
+                    if (mine == active) return;
+                    if (mine == null || !MakeActive(mine))
+                        Notify("Couldn't switch to your household " + name + ". Use Edit Town > Change Active Household to pick it.");
+                    return;
+                }
+
+                // Every household with a home and a Sim in the world that nobody else plays.
+                System.Collections.Generic.Dictionary<string, object> entries = new System.Collections.Generic.Dictionary<string, object>();
+                foreach (Sims3.Gameplay.CAS.Household h in Sims3.Gameplay.CAS.Household.sHouseholdList)
+                {
+                    if (h == null || h.LotHome == null || FirstSelectableSim(h) == null) continue;
+                    if (used.IndexOf("," + h.HouseholdId + ",") >= 0) continue;   // someone else plays it
+                    string label = h == active ? "Current: " + h.Name : h.Name;
+                    if (entries.ContainsKey(label)) label += " (" + h.HouseholdId + ")";
+                    entries[label] = h.HouseholdId;
+                }
+                if (entries.Count == 0) { Notify("Every household is taken. You share the current one for now."); return; }
+                object picked = Sims3.UI.ComboSelectionDialog.Show("Which household do you want play?", entries, null);
+                if (picked == null) { Notify("No household picked, you play the current one for now."); return; }
+                Sims3.Gameplay.CAS.Household chosen = Sims3.Gameplay.CAS.Household.Find((ulong)picked);
+                if (chosen == null) return;
+                Mailbox.QueueAction("C|CLAIM|" + chosen.HouseholdId + "|" + chosen.Name.Replace('|', ' '));   // we switch once the server says OK
+            }
+            catch (Exception ex) { ShowError(ex); }
+        }
+
+        // The same call as the game's "select this Sim" cheat: selecting a Sim of another household makes that household the active one.
+        private static bool MakeActive(Sims3.Gameplay.CAS.Household household)
+        {
+            Sims3.Gameplay.Actors.Sim sim = FirstSelectableSim(household);
+            return sim != null && Sims3.Gameplay.Core.PlumbBob.ForceSelectActor(sim);
+        }
+
+        private static Sims3.Gameplay.Actors.Sim FirstSelectableSim(Sims3.Gameplay.CAS.Household household)
+        {
+            foreach (Sims3.Gameplay.CAS.SimDescription sd in household.SimDescriptions)
+                if (sd.CreatedSim != null && !sd.IsNeverSelectable) return sd.CreatedSim;
+            return null;
+        }
+
+        private static void Notify(string text)
+        {
+            StyledNotification.Show(new StyledNotification.Format(text, StyledNotification.NotificationStyle.kSystemMessage));
+        }
+
+        // Did the other player's bridge leave us something? We take it right away (so the bridge can send the next one).
+        // Server lines (C|) and cancels (AC|) are handled at once. Interactions wait in line and replay only while our clock is in step.
         private static void CheckIncomingActions()
         {
             try
@@ -732,9 +1059,19 @@ namespace TS3CoOp
                 if (!(Sims3.Gameplay.GameStates.GetInWorldSubState() is Sims3.Gameplay.LiveModeState)) return;
 
                 string text = Mailbox.TryReadAction();
+                if (text != null && text.StartsWith("C|", StringComparison.Ordinal))
+                {
+                    HandleControl(text.Substring(2));   // from the server, not an interaction: handle it, never replay it
+                    text = null;
+                }
+                if (text != null && text.StartsWith("AC|", StringComparison.Ordinal))
+                {
+                    CancelReplay(text);   // a cancel never waits for the clock: the sooner the puppet stops, the better
+                    text = null;
+                }
                 if (text != null)
                 {
-                    if (sReplayQueue.Count >= 16) { sReplayQueue.RemoveAt(0); sReplayQueueTimes.RemoveAt(0); }   // never let it grow without end
+                    if (sReplayQueue.Count >= 32) { sReplayQueue.RemoveAt(0); sReplayQueueTimes.RemoveAt(0); }   // never let it grow without end
                     sReplayQueue.Add(text);
                     sReplayQueueTimes.Add(DateTime.Now);
                 }
@@ -759,6 +1096,34 @@ namespace TS3CoOp
             }
         }
 
+        // "AC|actor|sender's interaction Id": the other player cancelled it. Still waiting in our line: drop it there.
+        // Already queued on the puppet: cancel it there, the same call as the player clicking it away.
+        private static void CancelReplay(string text)
+        {
+            string[] p = text.Split('|');
+            ulong actorId;
+            if (p.Length != 3 || !ulong.TryParse(p[1], out actorId)) return;   // never trust what comes in from outside
+            string key = p[1] + ":" + p[2];
+
+            for (int i = 0; i < sReplayQueue.Count; i++)
+            {
+                string[] q = sReplayQueue[i].Split('|');
+                if (q.Length == 8 && q[1] + ":" + q[7] == key)
+                {
+                    sReplayQueue.RemoveAt(i);
+                    sReplayQueueTimes.RemoveAt(i);
+                    return;
+                }
+            }
+
+            Sims3.Gameplay.Interactions.InteractionInstance replay;
+            if (!sReplayedBySender.TryGetValue(key, out replay)) return;   // already finished, or never replayed
+            sReplayedBySender.Remove(key);
+            Sims3.Gameplay.Actors.Sim actor = FindSim(actorId);
+            if (actor == null || actor.InteractionQueue == null || !actor.InteractionQueue.HasInteraction(replay)) return;
+            actor.InteractionQueue.CancelInteraction(replay.Id);
+        }
+
         // Replays only start while our clock matches the host's (or the host is away and we just run).
         // The host follows nobody, so it may always replay.
         private static bool ReplaySafeNow()
@@ -771,7 +1136,9 @@ namespace TS3CoOp
         {
             // Never trust what comes in from outside: check the shape before using any of it.
             string[] parts = text.Split('|');
-            if (parts.Length != 7 || parts[0] != "A2") { ShowReplayProblem("unknown message", text); return; }
+            bool a3 = parts.Length == 8 && parts[0] == "A3";   // A3 = A2 plus the sender's interaction Id
+            if (!a3 && (parts.Length != 7 || parts[0] != "A2")) { ShowReplayProblem("unknown message", text); return; }
+            string senderKey = a3 ? parts[1] + ":" + parts[7] : null;
 
             ulong actorId;
             ulong targetId;
@@ -835,6 +1202,11 @@ namespace TS3CoOp
             else
             {
                 sReplayStartedAt = DateTime.Now;   // no speed corrections for a second while it starts
+                if (senderKey != null)
+                {
+                    if (sReplayedBySender.Count > 128) sReplayedBySender.Clear();   // old ones are long finished; never let it grow without end
+                    sReplayedBySender[senderKey] = instance;   // so a cancel from the other player finds it
+                }
             }
         }
         // True for interactions that open CAS or a shopping screen (see kModeOpeners).
@@ -888,6 +1260,73 @@ namespace TS3CoOp
                     return true;
                 }
             }
+        }
+
+        // ---- Map tags: the other players' homes and Sims, labelled with the player's name ----
+
+        // One of the game's own map tag icons (we only pick the type), with our own hover text.
+        public class PlayerMapTag : Sims3.Gameplay.MapTags.MapTag
+        {
+            private string mText;
+
+            public PlayerMapTag(Sims3.Gameplay.Abstracts.GameObject target, Sims3.Gameplay.Actors.Sim owner, Sims3.UI.MapTagType type, string text)
+                : base(target, owner)
+            {
+                mType = type;
+                mText = text;
+            }
+
+            public string Text { get { return mText; } }
+            public override string HoverText { get { return mText; } }
+            public override string HouseholdName { get { return mText; } }
+        }
+
+        // Puts our tags on every other player's home lot (the house icon) and Sims (the Sim icon) in the map of the Sim we control.
+        // The game keeps one tag per object, so ours replaces the game's own there. When a player is gone, we let the game rebuild its tags.
+        private static void RefreshPlayerTags()
+        {
+            sPlayersChanged = false;
+            try
+            {
+                Sims3.Gameplay.MapTags.MapTagManager manager = Sims3.Gameplay.MapTags.MapTagManager.ActiveMapTagManager;
+                if (manager == null || sPlayersText == null) return;
+                Sims3.Gameplay.CAS.Household mine = Sims3.Gameplay.CAS.Household.ActiveHousehold;
+
+                // What should carry a tag: object id -> (object, icon, text).
+                System.Collections.Generic.Dictionary<ulong, PlayerMapTag> wanted = new System.Collections.Generic.Dictionary<ulong, PlayerMapTag>();
+                foreach (string entry in sPlayersText.Split(','))
+                {
+                    int eq = entry.LastIndexOf('=');
+                    ulong id;
+                    if (eq <= 0 || !ulong.TryParse(entry.Substring(eq + 1), out id)) continue;   // never trust what comes in from outside
+                    string player = entry.Substring(0, eq);
+                    Sims3.Gameplay.CAS.Household household = Sims3.Gameplay.CAS.Household.Find(id);
+                    if (household == null || household == mine) continue;   // our own home and Sims keep the game's own tags
+                    if (household.LotHome != null)
+                        wanted[household.LotHome.ObjectId.Value] = new PlayerMapTag(household.LotHome, manager.Actor,
+                            Sims3.UI.MapTagType.NeighborLot, player + "'s home (" + household.Name + ")");
+                    foreach (Sims3.Gameplay.CAS.SimDescription sd in household.SimDescriptions)
+                        if (sd.CreatedSim != null && !sd.CreatedSim.HasBeenDestroyed)
+                            wanted[sd.CreatedSim.ObjectId.Value] = new PlayerMapTag(sd.CreatedSim, manager.Actor,
+                                Sims3.UI.MapTagType.NPCSim, player + ": " + sd.FullName);
+                }
+
+                // A tag of ours that isn't wanted anymore (player left, Sim gone): rebuild the game's own tags, then add ours again.
+                bool stale = false;
+                foreach (Sims3.Gameplay.MapTags.MapTag tag in sPlayerTags)
+                    if (tag.Target == null || !wanted.ContainsKey(tag.Target.ObjectId.Value)) stale = true;
+                if (stale) manager.Reset();
+                sPlayerTags.Clear();
+
+                foreach (PlayerMapTag tag in wanted.Values)
+                {
+                    PlayerMapTag existing = manager.GetTag(tag.Target.ObjectId) as PlayerMapTag;
+                    if (existing != null && existing.Text == tag.Text) { sPlayerTags.Add(existing); continue; }   // already there
+                    manager.RemoveTag(tag.Target.ObjectId);   // the game's own tag on it, if any (one tag per object)
+                    sPlayerTags.Add(manager.AddTag(tag));
+                }
+            }
+            catch (Exception ex) { ShowError(ex); }
         }
 
         // The Sim in our world with this shared ID, or null if it isn't spawned here right now.

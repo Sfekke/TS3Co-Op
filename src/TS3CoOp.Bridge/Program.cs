@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.IO;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -64,6 +65,13 @@ namespace TS3CoOp.Bridge
         record HostState(long Ticks, int Speed, int Flags);
         static volatile HostState? hostState;
 
+        // Who the clock is, as the server last told us. Null until it does (then the old rule holds: the host is the clock).
+        record ClockInfo(string Name, bool Me);
+        static volatile ClockInfo? clockInfo;
+
+        // The save our game has loaded (the mod tells us). A fresh save must go into the other folder.
+        static volatile string loadedSave = "";
+
         static void Main(string[] args)
         {
             string? server = GetArg(args, "--server");   // "host" or "host:port"; leave it out to play offline
@@ -111,7 +119,11 @@ namespace TS3CoOp.Bridge
             int lastOutSeq = 0;   // the last outbox message we took from the mod
             int lastActionSent = 0;   // the last inbox number we wrote into the mailbox
             long lastStatusAt = 0;    // when we last redrew the status line
+            bool following = false;   // have we told the mod to follow someone? (so we tell it to stop when we become the clock)
             string lastLogged = "";   // the last state we wrote to the crash log, so we only log changes
+            int loadedSession = 0;    // the world load we last reported as "loaded" to the server
+            long tooFarSince = 0;     // when our clock went "too far", 0 = it isn't
+            long lastResyncAt = 0;    // when we last asked for a fresh save
             while (true)
             {
                 // Re-read the mailbox. If the marker is gone, the world was reloaded, so search again.
@@ -144,11 +156,19 @@ namespace TS3CoOp.Bridge
                 if (saveSeq != 0 && saveSeq != lastSaveSeq)
                 {
                     lastSaveSeq = saveSeq;
-                    Console.WriteLine("\nSave: " + ReadSaveName(box));
+                    loadedSave = ReadSaveName(box);
+                    Console.WriteLine("\nSave: " + loadedSave);
+                    // A co-op save is loaded: tell the server, once per world load. That ends a join or resync wait.
+                    if (net != null && session != loadedSession && loadedSave.StartsWith("TS3CoOp_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        loadedSession = session;
+                        try { Protocol.Write(net, MessageType.Control, "LOADED"); Log("Told the server: " + loadedSave + " is loaded"); }
+                        catch (Exception e) { Console.WriteLine("\nCan't send: " + e.Message); net = null; }
+                    }
                 }
 
-                // The host sends every new state. Seq 0 means the mod hasn't written one yet.
-                if (isHost && net != null && seq != 0 && seq != lastSeq)
+                // Everyone sends every new state: the server needs them all to pick the clock. Seq 0 means the mod hasn't written one yet.
+                if (net != null && seq != 0 && seq != lastSeq)
                 {
                     lastSeq = seq;
                     try { Protocol.WriteState(net, ticks, speed, flags); }
@@ -156,34 +176,60 @@ namespace TS3CoOp.Bridge
                 }
 
                 int syncMode = BitConverter.ToInt32(box, SyncModeOffset);   // what the mod's clock correction is doing
+
+                // Too far apart for speed to fix, for 5 seconds: ask for a fresh save. At most once every 2 minutes.
+                if (syncMode == 3 && net != null)
+                {
+                    long nowMs = Environment.TickCount64;
+                    if (tooFarSince == 0) tooFarSince = nowMs;
+                    else if (nowMs - tooFarSince > 5000 && (lastResyncAt == 0 || nowMs - lastResyncAt > 120000))
+                    {
+                        lastResyncAt = nowMs;
+                        try { Protocol.Write(net, MessageType.Control, "RESYNC"); Log("Too far apart: asked for a fresh save"); }
+                        catch (Exception e) { Console.WriteLine("\nCan't send: " + e.Message); net = null; }
+                    }
+                }
+                else tooFarSince = 0;
                 string status = "Me: " + FormatTicks(ticks) + " " + SpeedName(speed) + Paused(flags) + AwayText(flags);
                 HostState? host = hostState;
 
-                // On a client, pass every new host state to the mod, so our game follows the host.
+                // Are we the clock? The server says so. Until it has, the old rule: the host is the clock.
+                ClockInfo? clockNow = clockInfo;
+                bool iAmClock = clockNow != null ? clockNow.Me : isHost;
+                string clockText = clockNow == null ? "" : clockNow.Me ? " [I'm the clock]" : clockNow.Name.Length == 0 ? " [clock: nobody]" : " [clock: " + clockNow.Name + "]";
+                status += clockText;
+
+                // Not the clock: pass every new state of the clock to the mod, so our game follows it.
                 // ReferenceEquals: every message is a new object, so even an identical state gets sent again.
-                // That way, if a player unpauses on their own, the host's pause wins again within a fraction of a second.
-                if (!isHost && host != null && !ReferenceEquals(host, lastFollowed))
+                // That way, if a player unpauses on their own, the clock's pause wins again within a fraction of a second.
+                if (!iAmClock && host != null && !ReferenceEquals(host, lastFollowed))
                 {
                     lastFollowed = host;
                     followSeq++;
+                    following = true;
                     SendFollow(game, address, host.Ticks, host.Speed, host.Flags, followSeq);
                 }
-                if (host != null)
+                else if (iAmClock && following)
                 {
-                    status += "  Host: " + FormatTicks(host.Ticks) + " " + SpeedName(host.Speed) + Paused(host.Flags) + AwayText(host.Flags);
-                    if (!isHost) status += "  " + DriftText(ticks, host, flags, syncMode);
+                    // We just became the clock: follow seq 0 tells the mod to stop following and run on its own.
+                    following = false;
+                    lastFollowed = host;   // don't replay this old state if we become a follower again
+                    Write(game, address + FollowSeqOffset, BitConverter.GetBytes(0));
                 }
-                // Crash log (clients): a new line, with the real time, whenever our speed, the correction or the host's state changes.
-                // Unlike the status line these stay in the window, so after a crash we can read what happened just before.
-                if (!isHost && host != null)
+                if (host != null && !iAmClock)
                 {
-                    string state = "me " + SpeedName(speed) + AwayText(flags) + " sync " + SyncName(syncMode)
-                        + " | host " + SpeedName(host.Speed) + AwayText(host.Flags);
-                    if (state != lastLogged)
-                    {
-                        lastLogged = state;
-                        Log(state + " | " + DriftText(ticks, host, flags, syncMode) + " | me " + FormatTicks(ticks) + ", host " + FormatTicks(host.Ticks));
-                    }
+                    status += "  Clock: " + FormatTicks(host.Ticks) + " " + SpeedName(host.Speed) + Paused(host.Flags) + AwayText(host.Flags);
+                    status += "  " + DriftText(ticks, host, flags, syncMode);
+                }
+                // Crash log: a new line, with the real time, whenever our speed, the correction, the clock or its state changes.
+                // Unlike the status line these stay in the window, so after a crash we can read what happened just before.
+                string state = "me " + SpeedName(speed) + AwayText(flags) + " sync " + SyncName(syncMode) + clockText;
+                if (host != null && !iAmClock) state += " | clock " + SpeedName(host.Speed) + AwayText(host.Flags);
+                if (state != lastLogged)
+                {
+                    lastLogged = state;
+                    string extra = host != null && !iAmClock ? " | " + DriftText(ticks, host, flags, syncMode) + " | me " + FormatTicks(ticks) + ", clock " + FormatTicks(host.Ticks) : "";
+                    Log(state + extra);
                 }
 
                 // We look at the mailbox many times a second now, but the console can't keep up with that, so redraw ten times a second.
@@ -207,10 +253,16 @@ namespace TS3CoOp.Bridge
                     string action = ReadAction(box);
                     if (net != null && action.Length > 0)
                     {
-                        try { Protocol.Write(net, MessageType.Action, action); Console.WriteLine("\nSent: " + action); }
+                        // "C|..." is for the server (join answer, save result). Everything else is an interaction for the other players.
+                        bool control = action.StartsWith("C|");
+                        try
+                        {
+                            if (control) { Protocol.Write(net, MessageType.Control, action.Substring(2)); Log("To the server: " + action.Substring(2)); }
+                            else { Protocol.Write(net, MessageType.Action, action); Console.WriteLine("\nSent: " + action); }
+                        }
                         catch (Exception e) { Console.WriteLine("\nCan't send the action: " + e.Message); net = null; }
                     }
-                    else Console.WriteLine("\nOffline, not sent: " + action);
+                    else Log("Not sent (" + (net == null ? "offline" : "empty") + "): " + action);
                     Write(game, address + OutAckOffset, BitConverter.GetBytes(outSeq));
                 }
 
@@ -238,6 +290,7 @@ namespace TS3CoOp.Bridge
                         int testSpeed = key.KeyChar - '0';
                         followSeq++;
                         SendFollow(game, address, ticks, testSpeed, 0, followSeq);
+                        following = true;   // so if we're the clock, our mod gets "follow nobody" again right away
                         Console.WriteLine("\nTest: following " + SpeedName(testSpeed));
                     }
                 }
@@ -274,10 +327,12 @@ namespace TS3CoOp.Bridge
             }
         }
 
-        // Runs on its own thread: everything the server sends goes into the queue for the game.
-        static void Listen(NetworkStream stream)
-        {
-            try
+            // Runs on its own thread: everything the server sends goes into the queue for the game.
+            static void Listen(NetworkStream stream)
+            {
+                MemoryStream? incoming = null;   // a fresh save being downloaded (a resync)
+                long incomingSize = 0;
+                try
             {
                 while (Protocol.TryRead(stream, out MessageType type, out byte[] payload))
                 {
@@ -289,12 +344,52 @@ namespace TS3CoOp.Bridge
                     }
                     else if (type == MessageType.Action)
                     {
-                        string action = Encoding.ASCII.GetString(payload);
-                        Console.WriteLine("\nReceived: " + action);
-                        actionInbox.Enqueue(action);
+                            string action = Encoding.ASCII.GetString(payload);
+                            if (action.StartsWith("C|")) continue;   // only the server may send control lines, never another player
+                            Console.WriteLine("\nReceived: " + action);
+                            actionInbox.Enqueue(action);
                     }
-                    else if (type == MessageType.State && Protocol.TryParseState(payload, out long ticks, out int speed, out int flags))
+                    else if (type == MessageType.Authority && Protocol.TryParseAuthority(payload, out string clockName, out bool itsMe))
                     {
+                        clockInfo = new ClockInfo(clockName, itsMe);
+                        Log(itsMe ? "I'm the clock now" : clockName.Length == 0 ? "Clock: nobody (everyone is away, time stands still)" : "Clock: " + clockName);
+                    }
+                        else if (type == MessageType.Control)
+                        {
+                            // From the server for our mod (HOLD, ASK, SAVE, LOAD, HOUSEHOLD). The mod reads them from its inbox, like interactions.
+                            string control = Encoding.ASCII.GetString(payload);
+                            Log("From the server: " + control);
+                            actionInbox.Enqueue("C|" + control);
+                        }
+                        else if (type == MessageType.SaveBegin)
+                        {
+                            // A fresh save (resync). Collect it, unpack it next to the one we play, then tell the mod to load it.
+                            incoming = null;
+                            if (!long.TryParse(Encoding.UTF8.GetString(payload), out long size) || size <= 0 || size > Protocol.MaxSaveSize) continue;
+                            incoming = new MemoryStream((int)size);
+                            incomingSize = size;
+                            Log("Receiving a fresh save (" + size / 1024 + " KB)...");
+                        }
+                        else if (type == MessageType.SaveChunk && incoming != null)
+                        {
+                            if (incoming.Length + payload.Length > incomingSize) { Log("The save was bigger than announced, dropped"); incoming = null; continue; }
+                            incoming.Write(payload, 0, payload.Length);
+                        }
+                        else if (type == MessageType.SaveEnd && incoming != null)
+                        {
+                            byte[] zip = incoming.ToArray();
+                            incoming = null;
+                            if (zip.Length != incomingSize) { Log("The save arrived incomplete, dropped"); continue; }
+                            try
+                            {
+                                string folder = SaveFolder.Unpack(zip, loadedSave);
+                                Log("Fresh save unpacked as " + folder + ", telling the game to load it");
+                                actionInbox.Enqueue("C|LOAD|" + folder);
+                            }
+                            catch (Exception e) { Log("Couldn't unpack the save: " + e.Message); }
+                        }
+                        else if (type == MessageType.State && Protocol.TryParseState(payload, out long ticks, out int speed, out int flags))
+                        {
                         hostState = new HostState(ticks, speed, flags);
                     }
                 }

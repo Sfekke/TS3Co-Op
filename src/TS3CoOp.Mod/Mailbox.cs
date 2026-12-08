@@ -142,7 +142,6 @@ namespace TS3CoOp
             sPendingActions.Add(text);
         }
 
-        // One slot, one message at a time: only write when the bridge has acked the previous one.
         public static void FlushActions()
         {
             if (Buffer == null || sPendingActions.Count == 0) return;

@@ -12,8 +12,10 @@ namespace TS3CoOp.Net
         SaveBegin = 4,     // server to client: the size of the zipped save in bytes, as text ("0" = no save)
         SaveChunk = 5,     // server to client: the next piece of the zipped save
         SaveEnd = 6,       // server to client: that was all of it
-        State = 7,         // host to server to clients: ticks (8 bytes), speed (1 byte), flags (1 byte)
-        Action = 8         // any player to everyone else: an interaction a Sim started, as ASCII text (format in Instantiator.cs)
+        State = 7,         // every player to the server: ticks (8 bytes), speed (1 byte), flags (1 byte). The server passes on only the clock's
+        Action = 8,        // any player to everyone else: an interaction a Sim started, as ASCII text (format in Instantiator.cs)
+        Authority = 9,     // server to each player: who the clock is. 1 byte (1 = it's you), then the name in UTF-8 ("" = nobody, time stands still)
+        Control = 10       // save transfer, as ASCII text. Server to bridges: HOLD|1/0, ASK|count|names|again, SAVE. HOUSEHOLD|id|name. Bridges to server: JOIN|yes/no/wait, SAVED|file, SAVEFAIL|why, RESYNC, LOADED, CLAIM|id|name
     }
 
     // Every message on the wire: [length: int32][type: byte][payload]. The length counts type + payload.
@@ -97,6 +99,24 @@ namespace TS3CoOp.Net
             speed = payload[8];
             flags = payload[9];
             return ticks >= 0 && speed <= 4;
+        }
+
+        public static void WriteAuthority(Stream stream, string name, bool itsYou)
+        {
+            byte[] text = Encoding.UTF8.GetBytes(name);
+            byte[] payload = new byte[1 + text.Length];
+            payload[0] = (byte)(itsYou ? 1 : 0);
+            text.CopyTo(payload, 1);
+            Write(stream, MessageType.Authority, payload, payload.Length);
+        }
+
+        public static bool TryParseAuthority(byte[] payload, out string name, out bool itsYou)
+        {
+            name = ""; itsYou = false;
+            if (payload.Length < 1 || payload.Length > 1 + MaxNameLength * 4) return false;
+            itsYou = payload[0] == 1;
+            name = Encoding.UTF8.GetString(payload, 1, payload.Length - 1);
+            return true;
         }
 
         // TCP may deliver a message in pieces, so keep reading until we have all of it.

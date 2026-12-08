@@ -47,7 +47,7 @@ namespace TS3CoOp.Launcher
                 byte[]? zip;
                 try { zip = DownloadSave(join, name); }
                 catch (Exception e) { return Fail("Download failed: " + e.Message); }
-                if (zip == null) return Fail("The server has no world to share.");
+                if (zip == null) return Fail("No world: the host said no, or has none to share.");
 
                 RemoveSession(session);
                 try { ExtractSave(zip, session); }
@@ -101,7 +101,7 @@ namespace TS3CoOp.Launcher
             using (TcpClient tcp = new TcpClient(host, port))
             {
                 NetworkStream stream = tcp.GetStream();
-                Protocol.Write(stream, MessageType.SaveRequest, "");
+                Protocol.Write(stream, MessageType.SaveRequest, name);   // our name, so the host's question can say who wants in
                 Console.WriteLine("Connected to " + host + ":" + port + ", asking for the world...");
 
                 MemoryStream? zip = null;
@@ -128,7 +128,9 @@ namespace TS3CoOp.Launcher
                         if (zip == null || zip.Length != expected) throw new InvalidDataException("the save is incomplete");
                         return zip.ToArray();
                     }
-                    // Chat and anything else gets ignored while downloading.
+                    else if (type == MessageType.Chat)
+                        Console.WriteLine(Encoding.UTF8.GetString(payload));   // the server says what's going on ("waiting for the host...")
+                    // anything else gets ignored while downloading
                 }
                 throw new IOException("the server hung up during the download");
             }
