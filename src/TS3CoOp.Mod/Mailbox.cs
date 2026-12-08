@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 
 namespace TS3CoOp
 {
@@ -63,6 +63,9 @@ namespace TS3CoOp
         private static System.Collections.Generic.List<string> sPendingActions = new System.Collections.Generic.List<string>();
         private static int sOutSeq = 0;
         private static int sLastInSeq = 0;
+
+        // How many messages wait for the outbox slot. A few is normal; a long line means the bridge is slow or not running.
+        public static int PendingCount { get { return sPendingActions.Count; } }
 
         public const int FlagClockPaused = 1;   // the player paused the clock
         public const int FlagGamePaused = 2;    // the game itself paused (a dialog, Edit Town, ...)
@@ -142,6 +145,7 @@ namespace TS3CoOp
             sPendingActions.Add(text);
         }
 
+        // One slot, one message at a time: only write when the bridge has acked the previous one.
         public static void FlushActions()
         {
             if (Buffer == null || sPendingActions.Count == 0) return;

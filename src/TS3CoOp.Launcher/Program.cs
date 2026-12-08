@@ -47,7 +47,7 @@ namespace TS3CoOp.Launcher
                 byte[]? zip;
                 try { zip = DownloadSave(join, name); }
                 catch (Exception e) { return Fail("Download failed: " + e.Message); }
-                if (zip == null) return Fail("No world: the host said no, or has none to share.");
+                if (zip == null) return Fail("No world (the server's reason is above): the host said no, its game never connected, or the join was cancelled.");
 
                 RemoveSession(session);
                 try { ExtractSave(zip, session); }

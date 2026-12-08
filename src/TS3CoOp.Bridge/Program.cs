@@ -72,6 +72,9 @@ namespace TS3CoOp.Bridge
         // The save our game has loaded (the mod tells us). A fresh save must go into the other folder.
         static volatile string loadedSave = "";
 
+        // The session is over (the host left, or the server is gone): the text to show. The main loop closes the bridge after it.
+        static volatile string? sessionEnded;
+
         static void Main(string[] args)
         {
             string? server = GetArg(args, "--server");   // "host" or "host:port"; leave it out to play offline
@@ -89,6 +92,7 @@ namespace TS3CoOp.Bridge
             string[] names = { "TS3W", "TS3", "Sims3Launcher" };
 
             IntPtr game = IntPtr.Zero;
+            Process? gameProcess = null;   // so we notice when the game closes
             long address = 0;
             foreach (string processName in names)
             {
@@ -100,7 +104,7 @@ namespace TS3CoOp.Bridge
 
                     Console.WriteLine("Checking " + processName + ".exe (pid " + p.Id + ")...");
                     address = FindMailbox(handle);
-                    if (address != 0) { game = handle; break; }
+                    if (address != 0) { game = handle; gameProcess = p; break; }
                     Win32.CloseHandle(handle);             // no mailbox in here, let it go
                 }
                 if (game != IntPtr.Zero) break;
@@ -124,11 +128,20 @@ namespace TS3CoOp.Bridge
             int loadedSession = 0;    // the world load we last reported as "loaded" to the server
             long tooFarSince = 0;     // when our clock went "too far", 0 = it isn't
             long lastResyncAt = 0;    // when we last asked for a fresh save
+            long sessionEndedAt = 0;  // when we learned the session is over, 0 = it isn't
             while (true)
             {
                 // Re-read the mailbox. If the marker is gone, the world was reloaded, so search again.
                 if (!Read(game, address, box) || !StartsWithMarker(box, 0))
                 {
+                    if (gameProcess != null && gameProcess.HasExited)
+                    {
+                        // The game closed. Tell the server first, so the others read "<name> has disconnected (closed the game)",
+                        // and if we're the host, the server ends the session for everyone.
+                        if (net != null) { try { Protocol.Write(net, MessageType.Control, "BYE|closed the game"); net.Close(); } catch { } }
+                        Log("The game closed. Bridge closing.");
+                        return;
+                    }
                     Log("Mailbox lost, rescanning... (if the game just closed, the lines above are what happened before)");
                     address = FindMailbox(game);
                     if (address == 0) Thread.Sleep(2000);
@@ -257,12 +270,17 @@ namespace TS3CoOp.Bridge
                         bool control = action.StartsWith("C|");
                         try
                         {
-                            if (control) { Protocol.Write(net, MessageType.Control, action.Substring(2)); Log("To the server: " + action.Substring(2)); }
-                            else { Protocol.Write(net, MessageType.Action, action); Console.WriteLine("\nSent: " + action); }
+                            if (action.StartsWith("C|NEWHH|")) SendHousehold(net, action.Substring(8));   // a file, not a line: we send it ourselves
+                            else if (control) { Protocol.Write(net, MessageType.Control, action.Substring(2)); Log("To the server: " + action.Substring(2)); }
+                            else
+                            {
+                                Protocol.Write(net, MessageType.Action, action);
+                                if (!action.StartsWith("P|")) Console.WriteLine("\nSent: " + action);   // positions come every 3 seconds: too many to print
+                            }
                         }
                         catch (Exception e) { Console.WriteLine("\nCan't send the action: " + e.Message); net = null; }
                     }
-                    else Log("Not sent (" + (net == null ? "offline" : "empty") + "): " + action);
+                    else if (!action.StartsWith("P|")) Log("Not sent (" + (net == null ? "offline" : "empty") + "): " + action);
                     Write(game, address + OutAckOffset, BitConverter.GetBytes(outSeq));
                 }
 
@@ -271,7 +289,20 @@ namespace TS3CoOp.Bridge
                 {
                     lastActionSent++;
                     SendAction(game, address, incoming, lastActionSent);
-                    Log("To the mod: " + incoming);
+                    if (!incoming.StartsWith("P|")) Log("To the mod: " + incoming);
+                }
+
+                // The session is over: close once the mod has taken the END line, or after 30 seconds (it only reads in live mode).
+                if (sessionEnded != null)
+                {
+                    if (sessionEndedAt == 0) sessionEndedAt = Environment.TickCount64;
+                    bool taken = actionInbox.IsEmpty && BitConverter.ToInt32(box, InAckOffset) == lastActionSent;
+                    if (taken || Environment.TickCount64 - sessionEndedAt > 30000)
+                    {
+                        Log(taken ? "The game knows the session is over. Bridge closing."
+                            : "The game hasn't read it yet (CAS or a menu?). Bridge closing; the game shows it once back in live mode.");
+                        return;
+                    }
                 }
 
                 // M to chat. 0-3 is a test: pretend the host switched to pause, 1x, 3x or 10x.
@@ -294,8 +325,27 @@ namespace TS3CoOp.Bridge
                         Console.WriteLine("\nTest: following " + SpeedName(testSpeed));
                     }
                 }
-                Thread.Sleep(10);   // Windows rounds this to about 15 ms. Reading 736 bytes from the game should be doable
+                Thread.Sleep(10);   // Windows rounds this to about 15 ms. Reading 736 bytes from the game costs microseconds, so that's cheap
             }
+        }
+
+        // Our player made a household and the mod exported it: "lotId|funds|package|name". Read the file and send it to the server.
+        // A missing or unreadable file goes straight back to the mod as HHFAIL, so the player can try again.
+        static void SendHousehold(NetworkStream net, string rest)
+        {
+            string[] p = rest.Split('|', 4);
+            string? path = p.Length == 4 ? HouseholdFile.Find(p[2]) : null;
+            byte[] data = Array.Empty<byte>();
+            string? problem = path == null ? "the bridge couldn't find the exported file" : null;
+            if (path != null)
+            {
+                try { data = File.ReadAllBytes(path); } catch (Exception e) { problem = "the bridge couldn't read the file (" + e.Message + ")"; }
+                if (problem == null && (data.Length == 0 || data.Length > Protocol.MaxHouseholdSize)) problem = "the exported file is empty or too big";
+            }
+            if (problem != null) { actionInbox.Enqueue("C|HHFAIL|" + problem); Log("Household not sent: " + problem + " (" + rest + ")"); return; }
+            Log("Sending the household " + p[3] + " (" + data.Length / 1024 + " KB) to the server...");
+            Protocol.WriteFile(net, net, MessageType.HouseholdBegin, MessageType.HouseholdChunk, MessageType.HouseholdEnd,
+                p[0] + "|" + p[1] + "|" + Path.GetExtension(path) + "|" + p[3], data);
         }
 
         // Connects to the server and says hello. Returns null if it can't connect.
@@ -327,12 +377,15 @@ namespace TS3CoOp.Bridge
             }
         }
 
-            // Runs on its own thread: everything the server sends goes into the queue for the game.
-            static void Listen(NetworkStream stream)
-            {
-                MemoryStream? incoming = null;   // a fresh save being downloaded (a resync)
-                long incomingSize = 0;
-                try
+        // Runs on its own thread: everything the server sends goes into the queue for the game.
+        static void Listen(NetworkStream stream)
+        {
+            MemoryStream? incoming = null;   // a fresh save being downloaded (a resync)
+            long incomingSize = 0;
+            MemoryStream? household = null;   // host: a new household's file from a player
+            long householdSize = 0;
+            string householdHeader = "";
+            try
             {
                 while (Protocol.TryRead(stream, out MessageType type, out byte[] payload))
                 {
@@ -344,52 +397,83 @@ namespace TS3CoOp.Bridge
                     }
                     else if (type == MessageType.Action)
                     {
-                            string action = Encoding.ASCII.GetString(payload);
-                            if (action.StartsWith("C|")) continue;   // only the server may send control lines, never another player
-                            Console.WriteLine("\nReceived: " + action);
-                            actionInbox.Enqueue(action);
+                        string action = Encoding.ASCII.GetString(payload);
+                        if (action.StartsWith("C|")) continue;   // only the server may send control lines, never another player
+                        if (!action.StartsWith("P|")) Console.WriteLine("\nReceived: " + action);   // positions: too many to print
+                        actionInbox.Enqueue(action);
                     }
                     else if (type == MessageType.Authority && Protocol.TryParseAuthority(payload, out string clockName, out bool itsMe))
                     {
                         clockInfo = new ClockInfo(clockName, itsMe);
                         Log(itsMe ? "I'm the clock now" : clockName.Length == 0 ? "Clock: nobody (everyone is away, time stands still)" : "Clock: " + clockName);
                     }
-                        else if (type == MessageType.Control)
+                    else if (type == MessageType.Control)
+                    {
+                        // From the server for our mod (HOLD, ASK, SAVE, LOAD, HOUSEHOLD...). The mod reads them from its inbox, like interactions.
+                        string control = Encoding.ASCII.GetString(payload);
+                        Log("From the server: " + control);
+                        if (control.StartsWith("END|")) EndSession(control.Substring(4));
+                        else actionInbox.Enqueue("C|" + control);
+                    }
+                    else if (type == MessageType.SaveBegin)
+                    {
+                        // A fresh save (resync). Collect it, unpack it next to the one we play, then tell the mod to load it.
+                        incoming = null;
+                        if (!long.TryParse(Encoding.UTF8.GetString(payload), out long size) || size <= 0 || size > Protocol.MaxSaveSize) continue;
+                        incoming = new MemoryStream((int)size);
+                        incomingSize = size;
+                        Log("Receiving a fresh save (" + size / 1024 + " KB)...");
+                    }
+                    else if (type == MessageType.SaveChunk && incoming != null)
+                    {
+                        if (incoming.Length + payload.Length > incomingSize) { Log("The save was bigger than announced, dropped"); incoming = null; continue; }
+                        incoming.Write(payload, 0, payload.Length);
+                    }
+                    else if (type == MessageType.SaveEnd && incoming != null)
+                    {
+                        byte[] zip = incoming.ToArray();
+                        incoming = null;
+                        if (zip.Length != incomingSize) { Log("The save arrived incomplete, dropped"); continue; }
+                        try
                         {
-                            // From the server for our mod (HOLD, ASK, SAVE, LOAD, HOUSEHOLD). The mod reads them from its inbox, like interactions.
-                            string control = Encoding.ASCII.GetString(payload);
-                            Log("From the server: " + control);
-                            actionInbox.Enqueue("C|" + control);
+                            string folder = SaveFolder.Unpack(zip, loadedSave);
+                            Log("Fresh save unpacked as " + folder + ", telling the game to load it");
+                            actionInbox.Enqueue("C|LOAD|" + folder);
                         }
-                        else if (type == MessageType.SaveBegin)
+                        catch (Exception e) { Log("Couldn't unpack the save: " + e.Message); }
+                    }
+                    else if (type == MessageType.HouseholdBegin)
+                    {
+                        // Host: "size|player|lotId|funds|ext|name". Collect it, store it in the library, then the mod asks the host.
+                        household = null;
+                        string[] h = Encoding.UTF8.GetString(payload).Split('|', 2);
+                        if (h.Length < 2 || !long.TryParse(h[0], out householdSize) || householdSize <= 0 || householdSize > Protocol.MaxHouseholdSize) continue;
+                        household = new MemoryStream((int)householdSize);
+                        householdHeader = h[1];
+                        Log("Receiving a new household (" + householdSize / 1024 + " KB)...");
+                    }
+                    else if (type == MessageType.HouseholdChunk && household != null)
+                    {
+                        if (household.Length + payload.Length > householdSize) { Log("The household was bigger than announced, dropped"); household = null; continue; }
+                        household.Write(payload, 0, payload.Length);
+                    }
+                    else if (type == MessageType.HouseholdEnd && household != null)
+                    {
+                        byte[] data = household.ToArray();
+                        household = null;
+                        string[] h = householdHeader.Split('|', 5);   // player|lotId|funds|ext|name
+                        if (h.Length < 5) continue;
+                        if (data.Length != householdSize) { actionInbox.Enqueue("C|HHERR|" + h[0] + "|the file reached the host incomplete"); continue; }
+                        try
                         {
-                            // A fresh save (resync). Collect it, unpack it next to the one we play, then tell the mod to load it.
-                            incoming = null;
-                            if (!long.TryParse(Encoding.UTF8.GetString(payload), out long size) || size <= 0 || size > Protocol.MaxSaveSize) continue;
-                            incoming = new MemoryStream((int)size);
-                            incomingSize = size;
-                            Log("Receiving a fresh save (" + size / 1024 + " KB)...");
+                            string file = HouseholdFile.Store(data, h[0], h[3]);
+                            Log("Household from " + h[0] + " stored in the library as " + file + ", asking the host");
+                            actionInbox.Enqueue("C|HHASK|" + h[0] + "|" + h[1] + "|" + h[2] + "|" + file + "|" + h[4]);
                         }
-                        else if (type == MessageType.SaveChunk && incoming != null)
-                        {
-                            if (incoming.Length + payload.Length > incomingSize) { Log("The save was bigger than announced, dropped"); incoming = null; continue; }
-                            incoming.Write(payload, 0, payload.Length);
-                        }
-                        else if (type == MessageType.SaveEnd && incoming != null)
-                        {
-                            byte[] zip = incoming.ToArray();
-                            incoming = null;
-                            if (zip.Length != incomingSize) { Log("The save arrived incomplete, dropped"); continue; }
-                            try
-                            {
-                                string folder = SaveFolder.Unpack(zip, loadedSave);
-                                Log("Fresh save unpacked as " + folder + ", telling the game to load it");
-                                actionInbox.Enqueue("C|LOAD|" + folder);
-                            }
-                            catch (Exception e) { Log("Couldn't unpack the save: " + e.Message); }
-                        }
-                        else if (type == MessageType.State && Protocol.TryParseState(payload, out long ticks, out int speed, out int flags))
-                        {
+                        catch (Exception e) { Log("Couldn't store the household: " + e.Message); actionInbox.Enqueue("C|HHERR|" + h[0] + "|the host couldn't store the file"); }
+                    }
+                    else if (type == MessageType.State && Protocol.TryParseState(payload, out long ticks, out int speed, out int flags))
+                    {
                         hostState = new HostState(ticks, speed, flags);
                     }
                 }
@@ -399,6 +483,16 @@ namespace TS3CoOp.Bridge
                 Console.WriteLine("\nConnection error: " + e.Message);
             }
             Console.WriteLine("\nDisconnected from the server.");
+            if (sessionEnded == null) EndSession("Lost the connection to the server, the session has ended.");   // e.g. the server window was closed
+        }
+
+        // The session is over. Whatever still waits for the game is dropped; only the END line goes in, so the mod stops syncing.
+        static void EndSession(string text)
+        {
+            while (actionInbox.TryDequeue(out _)) { }
+            actionInbox.Enqueue("C|END|" + text);
+            Console.WriteLine("\n" + text);
+            sessionEnded = text;
         }
 
         // Walk through the game's memory one region at a time and search the readable ones.

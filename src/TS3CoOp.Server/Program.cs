@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -20,6 +20,8 @@ namespace TS3CoOp.Server
             public bool IsLocal;   // connected from this PC, so it's the host's own bridge
             public bool IsLauncher;   // a launcher waiting for the world, not a player in game
             public ulong ActiveHousehold;   // the household this player's game has active right now (their mod reports it), 0 = not known
+            public string? ByeReason;       // what their bridge said just before closing ("closed the game"), null = it just went
+            public DateTime CameAt = DateTime.UtcNow;   // when it connected. A launcher asks right away, so that's when it got in line
 
             // This player's latest game state, for choosing the clock.
             public bool HasState;
@@ -50,6 +52,10 @@ namespace TS3CoOp.Server
         static readonly Dictionary<string, string> households = new Dictionary<string, string>();   // player name -> "id|name" of the household they claimed in game (this session)
         static Timer? joinTimer;
 
+        // A new household on its way to the host (one at a time): who sent it, and since when. Null = none.
+        static string? householdFrom;
+        static DateTime householdSince;
+
         static void Main(string[] args)
         {
             string? saveName = GetArg(args, "--save");
@@ -61,16 +67,17 @@ namespace TS3CoOp.Server
                 if (!Directory.Exists(folder)) { Console.WriteLine("Save not found: " + folder); return; }
 
                 saveZip = ZipSave(folder);
-                Console.WriteLine("Hosting " + Path.GetFileName(saveName) + " (" + saveZip.Length / 1024 + " KB zipped)");
+                Console.WriteLine("Read " + Path.GetFileName(saveName) + " (" + saveZip.Length / 1024 + " KB zipped). Joining players still get a fresh save from the host's game.");
             }
             else
             {
-                Console.WriteLine("No --save given, so clients can chat but can't download a world.");
+                Console.WriteLine("Joining players get a fresh save from the host's game, once the host's bridge is connected with a world loaded.");
             }
 
             joinTimer = new Timer(_ => { lock (clientsLock) CheckJoinTimers(); }, null, 5000, 5000);   // timeouts for the join steps
 
-            int port = Protocol.DefaultPort;            // Listen on IPv6 and IPv4 at the same time.
+            int port = Protocol.DefaultPort;
+            // Listen on IPv6 and IPv4 at the same time.
             TcpListener listener = new TcpListener(IPAddress.IPv6Any, port);
             listener.Server.DualMode = true;
             listener.Start();
@@ -109,9 +116,20 @@ namespace TS3CoOp.Server
                     string player = Clean(name, Protocol.MaxNameLength);
                     client.Name = player.Length > 0 ? player : "launcher at " + from;
 
-                    bool queued;
-                    lock (clientsLock) queued = QueueForSave(client);
-                    if (!queued) { SendSave(client); return; }   // no host in game: the old way, the --save zip
+                    // The host starting up: a launcher on this PC while no host is in game yet gets the --save world right away.
+                    // That's the world the host is about to play, so it isn't stale for them.
+                    bool hostStarting;
+                    lock (clientsLock) hostStarting = client.IsLocal && FindHost() == null && saveZip != null;
+                    if (hostStarting)
+                    {
+                        Console.WriteLine(client.Name + " is starting the host's game, sending the --save world.");
+                        SendSave(client);
+                        return;
+                    }
+
+                    // Everyone else: always in line for a FRESH save from the host's game. No host yet: it waits for one (see QueueForSave).
+                    // Never the --save copy from when the server started: that's an old world, and the host would play on without them.
+                    lock (clientsLock) QueueForSave(client);
                     while (Protocol.TryRead(client.Stream, out type, out byte[] _)) { }   // wait until we hang up after sending, or it gives up
                     return;
                 }
@@ -126,6 +144,9 @@ namespace TS3CoOp.Server
                 Console.WriteLine(client.Name + " joined from " + from);
                 Broadcast(client, client.Name + " joined");
                 lock (clientsLock) TellClock(client);   // so the newcomer knows whom to follow
+                MemoryStream? household = null;   // a new household's file coming in from this player
+                long householdSize = 0;
+                string householdHeader = "";
 
                 while (Protocol.TryRead(client.Stream, out type, out byte[] payload))
                 {
@@ -147,6 +168,7 @@ namespace TS3CoOp.Server
                         lock (clientsLock)
                         {
                             DateTime now = DateTime.UtcNow;
+                            bool firstState = !client.HasState;   // the first state from this bridge: its game has a world loaded and a clock
                             client.HasState = true;
                             client.Ticks = ticks;
                             client.Speed = speed;
@@ -159,6 +181,7 @@ namespace TS3CoOp.Server
                             }
                             ChooseClock();
                             isClock = client == clock;
+                            if (firstState && client.IsLocal) HostArrived();   // the host's game is in: launchers waiting for it get their turn
                         }
                         if (isClock) Relay(client, MessageType.State, payload);
                     }
@@ -172,6 +195,34 @@ namespace TS3CoOp.Server
                         if (payload.Length > 0 && payload.Length <= Protocol.MaxActionLength)
                             Relay(client, MessageType.Action, payload);
                     }
+                    else if (type == MessageType.HouseholdBegin)
+                    {
+                        // A player made a new household: "size|lotId|funds|ext|name". Collect it here, then offer it to the host.
+                        household = null;
+                        string[] h = Encoding.UTF8.GetString(payload).Split('|', 5);
+                        if (h.Length < 5 || !long.TryParse(h[0], out householdSize) || householdSize <= 0 || householdSize > Protocol.MaxHouseholdSize
+                            || !ulong.TryParse(h[1], out ulong lotId) || !int.TryParse(h[2], out int funds)) continue;   // never trust what a client sends
+                        string? busy;
+                        lock (clientsLock)
+                            busy = FindHost() == null ? "no host in game" : FindHost() == client ? "the host can add households itself"
+                                : householdFrom != null ? householdFrom + "'s household is on its way first, try again in a minute"
+                                : joinState != JoinState.Idle && joinState != JoinState.Held ? "a save is being sent, try again in a minute" : null;
+                        if (busy != null) { SendControl(client, "HHFAIL|" + busy); continue; }
+                        household = new MemoryStream((int)householdSize);
+                        householdHeader = lotId + "|" + funds + "|" + HouseholdFile.SafeExtension(h[3]) + "|" + Clean(h[4], 40).Replace('|', ' ');
+                    }
+                    else if (type == MessageType.HouseholdChunk && household != null)
+                    {
+                        if (household.Length + payload.Length > householdSize) { household = null; SendControl(client, "HHFAIL|the file was bigger than announced"); continue; }
+                        household.Write(payload, 0, payload.Length);
+                    }
+                    else if (type == MessageType.HouseholdEnd && household != null)
+                    {
+                        byte[] data = household.ToArray();
+                        household = null;
+                        if (data.Length != householdSize) { SendControl(client, "HHFAIL|the file arrived incomplete"); continue; }
+                        lock (clientsLock) OfferHousehold(client, householdHeader, data);
+                    }
                     // anything we don't know gets ignored
                 }
             }
@@ -182,20 +233,43 @@ namespace TS3CoOp.Server
             finally
             {
                 bool wasIn;
+                bool wasHost;
                 lock (clientsLock)
                 {
+                    wasHost = clients.Contains(client) && FindHost() == client;
                     wasIn = clients.Remove(client);
                     waiting.Remove(client);
-                    if (wasIn && client.IsLocal && joinState != JoinState.Idle) CancelWaiting("the host left");
+                    if (wasIn && client.IsLocal && joinState != JoinState.Idle && !wasHost) CancelWaiting("the host left");
                 }
                 client.Tcp.Close();
+                string reason = client.ByeReason != null ? " (" + client.ByeReason + ")" : "";
+                if (wasHost) EndSession(client.Name + " has disconnected" + reason + ", the session has ended.");   // never returns
                 if (wasIn)
                 {
-                    Console.WriteLine(client.Name + " left");
-                    Broadcast(client, client.Name + " left");
+                    Console.WriteLine(client.Name + " left" + reason);
+                    Broadcast(client, client.Name + " has disconnected" + reason);
                     lock (clientsLock) { ChooseClock(); SendPlayers(); }   // if the clock left, someone else takes over. Their map tags go away
                 }
             }
+        }
+
+        // The host left: the session is over. Every player gets END|text (their bridge shows it, their mod stops syncing, then their
+        // bridge closes), waiting launchers get "no world", and the server stops. Later the GUI will own the server; for now it's the CLI.
+        static void EndSession(string text)
+        {
+            Console.WriteLine(text);
+            Client[] players;
+            lock (clientsLock)
+            {
+                RefuseLaunchers(text);
+                players = clients.ToArray();
+            }
+            foreach (Client c in players) SendControl(c, "END|" + text);
+            Thread.Sleep(1000);   // let the last line reach everyone before the connections close
+            foreach (Client c in players)
+                try { c.Tcp.Close(); } catch { }
+            Console.WriteLine("Server stopped.");
+            Environment.Exit(0);
         }
 
         // Picks the clock. Call with clientsLock held. In order:
@@ -288,16 +362,35 @@ namespace TS3CoOp.Server
             Console.WriteLine("Join: " + state);
         }
 
-        // A launcher wants the world. False = no host in game, so the caller sends the old --save zip instead.
-        static bool QueueForSave(Client launcher)
+        // How long a launcher may wait for the host's game to connect, in seconds.
+        const int kHostWaitSeconds = 300;
+
+        // A launcher wants the world. It always waits in line for a fresh save from the host's game. The host is "in game" once its
+        // bridge has sent a state, which the mod only writes with a world loaded: then there's a clock. Not there yet: the launcher
+        // waits, HostArrived starts the round when the host shows up, and CheckJoinTimers says no after kHostWaitSeconds.
+        static void QueueForSave(Client launcher)
         {
-            if (FindHost() == null) return false;
             waiting.Add(launcher);
+            if (FindHost() == null)
+            {
+                Tell(launcher.Name + " wants to join. The host's game isn't connected yet (no host bridge with a world loaded), waiting for it, at most "
+                    + kHostWaitSeconds / 60 + " minutes...");
+                return;
+            }
             Tell(launcher.Name + " wants to join, asking the host...");
             if (joinState == JoinState.Idle) NextRound(false);
             else if (joinState == JoinState.Held) NextRound(true);   // someone new: ask the host again, with the count
             // Asking, Saving or Loading: they're in line and get the next save (or this one, if the host hasn't saved yet)
-            return true;
+        }
+
+        // The host's bridge just sent its first state. Launchers that came too early are already in line: ask the host now.
+        static void HostArrived()
+        {
+            bool launchers = false;
+            foreach (Client c in waiting) if (c.IsLauncher) launchers = true;
+            if (!launchers || joinState != JoinState.Idle) return;
+            Tell("The host's game is in, asking the host...");
+            NextRound(false);
         }
 
         // Starts the next round for whoever is waiting: pause everyone, then ask the host (joins) or save right away (resync only).
@@ -349,9 +442,8 @@ namespace TS3CoOp.Server
             else if (kind == "SAVEFAIL" && client.IsLocal && joinState == JoinState.Saving) CancelWaiting("the host couldn't save (" + arg + ")");
             else if (kind == "RESYNC" && !client.IsLocal && !waiting.Contains(client))
             {
-                waiting.Add(client);
-                Tell(client.Name + " drifted too far, sending a fresh save.");
-                if (joinState == JoinState.Idle || joinState == JoinState.Held) NextRound(joinState == JoinState.Held);
+                Tell(client.Name + " needs a fresh save, sending one.");   // drifted too far, or undoing a household the host couldn't add
+                QueueResync(client);
             }
             else if (kind == "ACTIVE")
             {
@@ -387,6 +479,21 @@ namespace TS3CoOp.Server
                 SendPlayers();   // a fresh world on their side: they need the list again (and it costs the others nothing)
                 if (pendingLoads.Remove(client.Name) && joinState == JoinState.Loading && pendingLoads.Count == 0) FinishLoading();
             }
+            else if (kind == "HHDONE" && client == FindHost() && parts.Length >= 4 && ulong.TryParse(parts[2], out ulong newId))
+            {
+                // "HHDONE|player|id|name": the host moved the new household in. It's theirs; a fresh save brings it to them.
+                string player = Clean(parts[1], Protocol.MaxNameLength);
+                string name = Clean(parts[3], 40);
+                householdFrom = null;
+                households[player] = newId + "|" + name;   // after loading, their mod gets HOUSEHOLD|id|name and switches to it
+                Tell(player + "'s household " + name + " moved in. Sending everyone a fresh save...");
+                Client? owner = FindPlayer(player);
+                if (owner != null) QueueResync(owner);
+                SendPlayers();
+            }
+            else if (kind == "HHFAIL" && client == FindHost() && parts.Length >= 3)
+                HouseholdFailed(Clean(parts[1], Protocol.MaxNameLength), Clean(parts[2], 80));
+            else if (kind == "BYE") client.ByeReason = Clean(arg, 40);   // the connection closes right after this
         }
 
         // "PLAYERS|name=householdId,...": who plays which household, for the map tags. The host: its active household.
@@ -406,7 +513,7 @@ namespace TS3CoOp.Server
             foreach (Client c in clients) SendControl(c, "PLAYERS|" + list);
         }
 
-        // "HOUSEHOLD|id|name|used=a,b": the player's household
+        // "HOUSEHOLD|id|name|used=a,b": the player's household ("|" alone = not chosen yet), and the ones that are taken.
         static void SendHousehold(Client c, string household)
         {
             ulong[] used = UsedHouseholds(c);
@@ -452,8 +559,50 @@ namespace TS3CoOp.Server
                     catch (Exception e) { Console.WriteLine("Couldn't send the save to " + c.Name + ": " + e.Message); }
                     if (c.IsLauncher) c.Tcp.Close();   // a launcher only wanted the world
                 }
-            })
-            { IsBackground = true }.Start();
+            }) { IsBackground = true }.Start();
+        }
+
+        // ---- New households. Everything here runs with clientsLock held. ----
+
+        // A client's household file is complete: offer it to the host. The host's bridge stores it in the library, its mod asks.
+        static void OfferHousehold(Client from, string header, byte[] data)
+        {
+            Client? host = FindHost();
+            if (host == null) { SendControl(from, "HHFAIL|no host in game"); return; }
+            if (householdFrom != null) { SendControl(from, "HHFAIL|" + householdFrom + "'s household is on its way first, try again in a minute"); return; }
+            householdFrom = from.Name;
+            householdSince = DateTime.UtcNow;
+            string player = from.Name;
+            Tell(player + " made a new household, " + header.Split('|')[3] + ". Asking the host...");
+            new Thread(() =>   // a few MB: not while holding the lock
+            {
+                try { Protocol.WriteFile(host.Stream, host, MessageType.HouseholdBegin, MessageType.HouseholdChunk, MessageType.HouseholdEnd, player + "|" + header, data); }
+                catch (Exception e) { lock (clientsLock) HouseholdFailed(player, "couldn't send it to the host: " + e.Message); }
+            }) { IsBackground = true }.Start();
+        }
+
+        // The household wasn't added. Tell the player why; their mod lets them try again, or undo it with a fresh save.
+        static void HouseholdFailed(string player, string why)
+        {
+            if (householdFrom == player) householdFrom = null;
+            Tell(player + "'s new household wasn't added: " + why);
+            Client? c = FindPlayer(player);
+            if (c != null) SendControl(c, "HHFAIL|" + why);
+        }
+
+        static Client? FindPlayer(string name)
+        {
+            foreach (Client c in clients)
+                if (c.Name == name && !c.IsLauncher) return c;
+            return null;
+        }
+
+        // A fresh save for one player (drifted too far, or their world has to match the host's again), as soon as nothing else runs.
+        static void QueueResync(Client c)
+        {
+            if (waiting.Contains(c)) return;
+            waiting.Add(c);
+            if (joinState == JoinState.Idle || joinState == JoinState.Held) NextRound(joinState == JoinState.Held);
         }
 
         static void FinishLoading()
@@ -479,23 +628,35 @@ namespace TS3CoOp.Server
         static void RefuseLaunchers(string why)
         {
             foreach (Client c in waiting.ToArray())
-            {
-                if (!c.IsLauncher) continue;
-                waiting.Remove(c);
-                try { lock (c) { Protocol.Write(c.Stream, MessageType.Chat, why); Protocol.Write(c.Stream, MessageType.SaveBegin, "0"); } }
-                catch { }
-                c.Tcp.Close();
-            }
+                if (c.IsLauncher) RefuseLauncher(c, why);
         }
 
-        // Every 5 seconds: nobody may stay stuck in a step forever.
+        // Tells one launcher "no", with the reason, and lets it go.
+        static void RefuseLauncher(Client c, string why)
+        {
+            waiting.Remove(c);
+            try { lock (c) { Protocol.Write(c.Stream, MessageType.Chat, why); Protocol.Write(c.Stream, MessageType.SaveBegin, "0"); } }
+            catch { }
+            c.Tcp.Close();
+        }
+
+        // Every 5 seconds: nobody may stay stuck in a step forever. Not even a household waiting for the host.
         static void CheckJoinTimers()
         {
             double seconds = (DateTime.UtcNow - joinStateSince).TotalSeconds;
+            if (householdFrom != null && (DateTime.UtcNow - householdSince).TotalSeconds > 240)
+                HouseholdFailed(householdFrom, "the host didn't answer within 4 minutes");
             if (joinState == JoinState.Asking && seconds > 180) { HoldAll(false); SetJoinState(JoinState.Held); Tell("The host didn't answer, playing on."); }
             else if (joinState == JoinState.Held && seconds > 120) NextRound(true);
             else if (joinState == JoinState.Saving && seconds > 120) CancelWaiting("the host didn't save in time");
             else if (joinState == JoinState.Loading && seconds > 300) { Tell("Still not loaded after 5 minutes, playing on without them."); FinishLoading(); }
+
+            // Launchers waiting for a host that never came: a clear "no" after kHostWaitSeconds, each on its own clock.
+            if (FindHost() == null)
+                foreach (Client c in waiting.ToArray())
+                    if (c.IsLauncher && (DateTime.UtcNow - c.CameAt).TotalSeconds > kHostWaitSeconds)
+                        RefuseLauncher(c, "The host's game didn't connect within " + kHostWaitSeconds / 60
+                            + " minutes. Ask the host to load the world and start their bridge, then try again.");
         }
 
         static void HoldAll(bool on)

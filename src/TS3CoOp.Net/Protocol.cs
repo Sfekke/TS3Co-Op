@@ -15,7 +15,12 @@ namespace TS3CoOp.Net
         State = 7,         // every player to the server: ticks (8 bytes), speed (1 byte), flags (1 byte). The server passes on only the clock's
         Action = 8,        // any player to everyone else: an interaction a Sim started, as ASCII text (format in Instantiator.cs)
         Authority = 9,     // server to each player: who the clock is. 1 byte (1 = it's you), then the name in UTF-8 ("" = nobody, time stands still)
-        Control = 10       // save transfer, as ASCII text. Server to bridges: HOLD|1/0, ASK|count|names|again, SAVE. HOUSEHOLD|id|name. Bridges to server: JOIN|yes/no/wait, SAVED|file, SAVEFAIL|why, RESYNC, LOADED, CLAIM|id|name
+        Control = 10,      // save transfer, as ASCII text. Server to bridges: HOLD|1/0, ASK|count|names|again, SAVE. HOUSEHOLD|id|name. Bridges to server: JOIN|yes/no/wait, SAVED|file, SAVEFAIL|why, RESYNC, LOADED, CLAIM|id|name
+                           // new households: server to bridges HHFAIL|why (client); host to server HHDONE|player|id|name, HHFAIL|player|why
+                           // leaving: server to bridges END|text (the host left, the session is over); bridge to server BYE|why (before it closes)
+        HouseholdBegin = 11,   // a new household's file. Client to server: "size|lotId|funds|ext|name". Server to host: "size|player|lotId|funds|ext|name"
+        HouseholdChunk = 12,   // the next piece of it
+        HouseholdEnd = 13      // that was all of it
     }
 
     // Every message on the wire: [length: int32][type: byte][payload]. The length counts type + payload.
@@ -28,6 +33,7 @@ namespace TS3CoOp.Net
         public const int MaxNameLength = 32;
         public const int MaxChatLength = 96;       // fits the mailbox text space
         public const int MaxActionLength = 200;    // fits the mailbox action space
+        public const int MaxHouseholdSize = 64 * 1024 * 1024;   // 64 MB, a household export is a few MB at most
 
         public static void Write(Stream stream, MessageType type, string text)
         {
@@ -77,6 +83,21 @@ namespace TS3CoOp.Net
             payload = new byte[length - 1];
             Array.Copy(body, 1, payload, 0, length - 1);
             return true;
+        }
+
+        // Sends a whole file in pieces: begin ("size|header"), chunks, end. Locks "gate" per piece, so a chat line or a state
+        // can slip in between (every message has its own frame, so that's fine).
+        public static void WriteFile(Stream stream, object gate, MessageType begin, MessageType chunk, MessageType end, string header, byte[] data)
+        {
+            lock (gate) Write(stream, begin, data.Length + "|" + header);
+            byte[] piece = new byte[ChunkSize];
+            for (int at = 0; at < data.Length; at += ChunkSize)
+            {
+                int count = Math.Min(ChunkSize, data.Length - at);
+                Array.Copy(data, at, piece, 0, count);
+                lock (gate) Write(stream, chunk, piece, count);
+            }
+            lock (gate) Write(stream, end, "");
         }
 
         public const int StateSize = 10;
