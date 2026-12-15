@@ -38,6 +38,27 @@
   <ItemGroup>
     <Compile Include="Mailbox.cs" />
     <Compile Include="Instantiator.cs" />
+    <Compile Include="Core\ModState.cs" />
+    <Compile Include="Loading\WorldLoadHandler.cs" />
+    <Compile Include="Messaging\NetworkMessageHandler.cs" />
+    <Compile Include="Saving\SaveManager.cs" />
+    <Compile Include="Sessions\PlayerMapTags.cs" />
+    <Compile Include="Sessions\SessionManager.cs" />
+    <Compile Include="Sync\ClockSync.cs" />
+    <Compile Include="Sync\InteractionSender.cs" />
+    <Compile Include="Sync\InviteManager.cs" />
+    <Compile Include="Sync\PositionSync.cs" />
+    <Compile Include="Sync\PuppetManager.cs" />
+    <Compile Include="Sync\StateSync.cs" />
+    <Compile Include="Sync\ObjectSync.cs" />
+    <Compile Include="Sync\SyncLog.cs" />
+    <Compile Include="Sync\ReplayManager.cs" />
+    <Compile Include="Sync\WalkToObject.cs" />
+    <Compile Include="UI\NotificationManager.cs" />
+    <Compile Include="World\EditTownManager.cs" />
+    <Compile Include="World\HouseholdManager.cs" />
+    <Compile Include="World\ObjectTable.cs" />
+    <Compile Include="World\SimManager.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <ItemGroup>

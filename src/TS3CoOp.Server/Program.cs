@@ -67,12 +67,17 @@ namespace TS3CoOp.Server
                 if (!Directory.Exists(folder)) { Console.WriteLine("Save not found: " + folder); return; }
 
                 saveZip = ZipSave(folder);
+                sessionBaseSave = Path.GetFileName(saveName);   // progress of the session goes back into this one at the end
                 Console.WriteLine("Read " + Path.GetFileName(saveName) + " (" + saveZip.Length / 1024 + " KB zipped). Joining players still get a fresh save from the host's game.");
             }
             else
             {
                 Console.WriteLine("Joining players get a fresh save from the host's game, once the host's bridge is connected with a world loaded.");
             }
+
+            // The server window closed or Ctrl+C: also copy the session back (the host exiting ends the session in EndSession).
+            AppDomain.CurrentDomain.ProcessExit += delegate { CopySessionBack("the server stopped"); };
+            Console.CancelKeyPress += delegate { CopySessionBack("the server was stopped (Ctrl+C)"); };
 
             joinTimer = new Timer(_ => { lock (clientsLock) CheckJoinTimers(); }, null, 5000, 5000);   // timeouts for the join steps
 
@@ -238,8 +243,17 @@ namespace TS3CoOp.Server
                 {
                     wasHost = clients.Contains(client) && FindHost() == client;
                     wasIn = clients.Remove(client);
-                    waiting.Remove(client);
+                    bool wasWaiting = waiting.Remove(client);
                     if (wasIn && client.IsLocal && joinState != JoinState.Idle && !wasHost) CancelWaiting("the host left");
+                    // A joiner that drops out must never leave everyone paused. Launchers close on purpose once they have the save,
+                    // so only a game that was still loading counts there; anyone in line before the save went out counts always.
+                    else if (!client.IsLauncher && pendingLoads.Remove(client.Name) && joinState == JoinState.Loading)
+                    {
+                        Tell(client.Name + " left while loading.");
+                        if (pendingLoads.Count == 0) FinishLoading();
+                    }
+                    else if (wasWaiting && waiting.Count == 0 && (joinState == JoinState.Asking || joinState == JoinState.Saving))
+                        CancelWaiting(client.Name + " left before getting the save");
                 }
                 client.Tcp.Close();
                 string reason = client.ByeReason != null ? " (" + client.ByeReason + ")" : "";
@@ -255,6 +269,57 @@ namespace TS3CoOp.Server
 
         // The host left: the session is over. Every player gets END|text (their bridge shows it, their mod stops syncing, then their
         // bridge closes), waiting launchers get "no world", and the server stops. Later the GUI will own the server; for now it's the CLI.
+        static string? sessionBaseSave;          // the --save the server was started with, e.g. "Bridgeport.sims3"
+        static bool sessionCopiedBack = false;
+
+        // Round 12b: a session is played on TS3CoOp_Session.sims3 (fresh saves arrive as TS3CoOp_Resync.sims3). At the end, the newest
+        // of those goes back into the save the server was started with, so progress lands there. The original is kept as
+        // <save>.bak (the first backup is never overwritten, later ones go to <save>.bak2). Runs once.
+        static void CopySessionBack(string why)
+        {
+            lock (typeof(Program))
+            {
+                if (sessionCopiedBack || sessionBaseSave == null) return;
+                sessionCopiedBack = true;
+            }
+            try
+            {
+                string saves = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                    "Electronic Arts", "The Sims 3", "Saves");
+                string target = Path.Combine(saves, sessionBaseSave);
+                if (sessionBaseSave.StartsWith("TS3CoOp_", StringComparison.OrdinalIgnoreCase)) { Console.WriteLine("Copy-back: the --save is a session save itself, nothing to copy."); return; }
+                string? newest = null;
+                foreach (string name in new string[] { "TS3CoOp_Session.sims3", "TS3CoOp_Resync.sims3" })
+                {
+                    string folder = Path.Combine(saves, name);
+                    if (!Directory.Exists(folder)) continue;
+                    if (newest == null || Directory.GetLastWriteTimeUtc(folder) > Directory.GetLastWriteTimeUtc(newest)) newest = folder;
+                }
+                if (newest == null) { Console.WriteLine("Copy-back: no session save found, " + sessionBaseSave + " left as it was."); return; }
+                if (Directory.Exists(target))
+                {
+                    string bak = target + ".bak";
+                    if (Directory.Exists(bak)) bak = target + ".bak2";
+                    CopyFolder(target, bak);
+                    Console.WriteLine("Copy-back: backup of " + sessionBaseSave + " -> " + Path.GetFileName(bak));
+                }
+                CopyFolder(newest, target);
+                Console.WriteLine("Copy-back (" + why + "): " + Path.GetFileName(newest) + " -> " + sessionBaseSave + " done.");
+            }
+            catch (Exception e) { Console.WriteLine("Copy-back failed: " + e.Message + " (the session save is still in TS3CoOp_Session.sims3)"); }
+        }
+
+        // Makes "to" an exact copy of "from": old contents removed first, then every file and subfolder copied.
+        static void CopyFolder(string from, string to)
+        {
+            if (Directory.Exists(to)) Directory.Delete(to, true);
+            Directory.CreateDirectory(to);
+            foreach (string dir in Directory.GetDirectories(from, "*", SearchOption.AllDirectories))
+                Directory.CreateDirectory(Path.Combine(to, Path.GetRelativePath(from, dir)));
+            foreach (string file in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
+                File.Copy(file, Path.Combine(to, Path.GetRelativePath(from, file)), true);
+        }
+
         static void EndSession(string text)
         {
             Console.WriteLine(text);
@@ -268,6 +333,7 @@ namespace TS3CoOp.Server
             Thread.Sleep(1000);   // let the last line reach everyone before the connections close
             foreach (Client c in players)
                 try { c.Tcp.Close(); } catch { }
+            CopySessionBack("the session ended");
             Console.WriteLine("Server stopped.");
             Environment.Exit(0);
         }
@@ -425,7 +491,8 @@ namespace TS3CoOp.Server
             string[] parts = text.Split('|');
             string kind = parts[0];
             string arg = parts.Length > 1 ? parts[1] : "";
-            if (kind != "ACTIVE") Console.WriteLine("Control from " + client.Name + ": " + text);
+            if (kind == "LOG") { Console.WriteLine("LOG " + client.Name + ": " + text.Substring(4)); return; }   // mod diagnostics
+            if (kind != "ACTIVE" && kind != "S" && kind != "H" && kind != "R") Console.WriteLine("Control from " + client.Name + ": " + text);
 
             if (kind == "JOIN" && client.IsLocal && joinState == JoinState.Asking)
             {
@@ -452,7 +519,44 @@ namespace TS3CoOp.Server
                 {
                     client.ActiveHousehold = active;
                     if (client.IsLocal) SendPlayers();   // the host's household is what everyone tags as the host's home
+                    else if (households.TryGetValue(client.Name, out string? claim) && claim.Split('|')[0] != active.ToString())
+                    {
+                        // "ACTIVE|id|name" from a client that switched households in its own game (Change Active Household, Edit Town).
+                        // Same rules as CLAIM: free -> it's theirs now and everyone's tags/puppets follow; taken -> back to their own.
+                        // No claim yet (still picking) -> nothing, the picker handles it. Converges: their switch back reports the claim.
+                        string name = parts.Length >= 3 ? Clean(parts[2], 40) : active.ToString();
+                        if (Array.IndexOf(UsedHouseholds(client), active) >= 0)
+                        {
+                            Client? host = FindHost();
+                            // Right after a load every client's game has the host's household active for a moment: quiet then.
+                            if (host == null || host.ActiveHousehold != active)
+                                try { lock (client) Protocol.Write(client.Stream, MessageType.Chat, name + " is played by someone else, switching you back."); } catch { }
+                            SendHousehold(client, claim);
+                        }
+                        else
+                        {
+                            households[client.Name] = active + "|" + name;
+                            Tell(client.Name + " now plays " + name);
+                            SendPlayers();
+                        }
+                    }
                 }
+            }
+            else if ((kind == "S" || kind == "H" || kind == "R") && parts.Length >= 3
+                && ulong.TryParse(arg, System.Globalization.NumberStyles.HexNumber, null, out ulong syncHousehold))
+            {
+                // Live world sync. "S|hh|..." state and "H|hh|..." fingerprints: only from the household's owner, to everyone else.
+                // "R|hh|areas": someone's copy is off, to the owner only. hh in hex. The server doesn't look inside.
+                Client? owner = FindOwner(syncHousehold);
+                bool diag = parts.Length > 2 && (parts[2] == "O" || parts[2] == "I");
+                if (diag) Console.WriteLine("ROUTE " + kind + "|" + parts[2] + " from " + client.Name + ": "
+                    + (owner == null ? "no owner for household " + arg + ", dropped"
+                       : "owner " + owner.Name + (kind == "R" ? ", to the owner" : owner == client ? ", forwarded" : ", dropped (not the owner)")));
+                // Round 12c fix: the log line used to be an else-if branch, so O and I lines were logged as forwarded but never sent.
+                if (owner == null) { }
+                else if (kind == "R") { if (owner != client) SendControl(owner, text); }
+                else if (owner == client)
+                    foreach (Client c in clients) if (c != client && !c.IsLauncher) SendControl(c, text);
             }
             else if (kind == "CLAIM" && !client.IsLocal && parts.Length >= 3 && ulong.TryParse(parts[1], out ulong id))
             {
@@ -494,6 +598,46 @@ namespace TS3CoOp.Server
             else if (kind == "HHFAIL" && client == FindHost() && parts.Length >= 3)
                 HouseholdFailed(Clean(parts[1], Protocol.MaxNameLength), Clean(parts[2], 80));
             else if (kind == "BYE") client.ByeReason = Clean(arg, 40);   // the connection closes right after this
+            else if (kind == "INVITE" && parts.Length >= 8 && ulong.TryParse(parts[3], out ulong toHousehold))
+            {
+                // "INVITE|kind|fromSim|toHousehold|toSim|lotId|fromName|toName": a player's Sim invites another player's Sim.
+                // The Sim's owner gets "INVITE|inviter|kind|fromSim|toSim|lotId|fromName|toName" and answers Yes / No in game.
+                string what = Clean(parts[1], 8);
+                string fromSim = Clean(parts[2], 20), toSim = Clean(parts[4], 20), lot = Clean(parts[5], 20);
+                string fromName = Clean(parts[6], 30), toName = Clean(parts[7], 30);
+                Client? owner = FindOwner(toHousehold);
+                if (owner == null || owner == client)
+                    SendControl(client, "INVITEANS|gone|" + what + "|" + fromSim + "|" + toSim + "|" + toName + "|");
+                else
+                {
+                    Console.WriteLine(client.Name + " invites " + toName + " (" + owner.Name + "): " + what);
+                    SendControl(owner, "INVITE|" + client.Name.Replace('|', ' ') + "|" + what + "|" + fromSim + "|" + toSim + "|" + lot
+                        + "|" + fromName + "|" + toName);
+                }
+            }
+            else if (kind == "INVITEANS" && parts.Length >= 7)
+            {
+                // "INVITEANS|inviter|yes/no|kind|fromSim|toSim|toName" from the owner: back to the inviter, with who answered.
+                Client? inviter = FindPlayer(Clean(parts[1], Protocol.MaxNameLength));
+                string answer = parts[2] == "yes" ? "yes" : "no";
+                if (inviter != null && inviter != client)
+                    SendControl(inviter, "INVITEANS|" + answer + "|" + Clean(parts[3], 8) + "|" + Clean(parts[4], 20) + "|" + Clean(parts[5], 20)
+                        + "|" + Clean(parts[6], 30) + "|" + client.Name.Replace('|', ' '));
+            }
+        }
+
+        // The player who plays this household: a client's claim, or the host's active household. Never a waiting launcher.
+        static Client? FindOwner(ulong householdId)
+        {
+            if (householdId == 0) return null;
+            foreach (Client c in clients)
+            {
+                if (c.IsLauncher) continue;
+                if (!c.IsLocal && households.TryGetValue(c.Name, out string? claim) && claim.Split('|')[0] == householdId.ToString()) return c;
+            }
+            foreach (Client c in clients)
+                if (!c.IsLauncher && c.IsLocal && c.ActiveHousehold == householdId) return c;
+            return null;
         }
 
         // "PLAYERS|name=householdId,...": who plays which household, for the map tags. The host: its active household.
@@ -556,7 +700,13 @@ namespace TS3CoOp.Server
                 foreach (Client c in receivers)
                 {
                     try { SendSave(c, zip); }
-                    catch (Exception e) { Console.WriteLine("Couldn't send the save to " + c.Name + ": " + e.Message); }
+                    catch (Exception e)
+                    {
+                        Console.WriteLine("Couldn't send the save to " + c.Name + ": " + e.Message);
+                        lock (clientsLock)   // it will never load it: don't wait for it
+                            if (pendingLoads.Remove(c.Name) && joinState == JoinState.Loading && pendingLoads.Count == 0)
+                            { Tell("Couldn't send the save to " + c.Name + ", playing on."); FinishLoading(); }
+                    }
                     if (c.IsLauncher) c.Tcp.Close();   // a launcher only wanted the world
                 }
             }) { IsBackground = true }.Start();
@@ -649,7 +799,7 @@ namespace TS3CoOp.Server
             if (joinState == JoinState.Asking && seconds > 180) { HoldAll(false); SetJoinState(JoinState.Held); Tell("The host didn't answer, playing on."); }
             else if (joinState == JoinState.Held && seconds > 120) NextRound(true);
             else if (joinState == JoinState.Saving && seconds > 120) CancelWaiting("the host didn't save in time");
-            else if (joinState == JoinState.Loading && seconds > 300) { Tell("Still not loaded after 5 minutes, playing on without them."); FinishLoading(); }
+            else if (joinState == JoinState.Loading && seconds > 240) { Tell("Still not loaded after 4 minutes, playing on without them."); FinishLoading(); }
 
             // Launchers waiting for a host that never came: a clear "no" after kHostWaitSeconds, each on its own clock.
             if (FindHost() == null)
@@ -683,6 +833,7 @@ namespace TS3CoOp.Server
         // Zips a save folder (a .sims3 save is a folder) into memory, keeping its subfolders.
         static byte[] ZipSave(string folder)
         {
+            try { SaveDiff.Measure(folder, Path.GetFileName(folder.TrimEnd('/', '\\'))); } catch { }   // measurement only: logs how much a diff would save
             using (MemoryStream ms = new MemoryStream())
             {
                 using (ZipArchive zip = new ZipArchive(ms, ZipArchiveMode.Create, true))

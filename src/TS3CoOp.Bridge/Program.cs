@@ -271,7 +271,7 @@ namespace TS3CoOp.Bridge
                         try
                         {
                             if (action.StartsWith("C|NEWHH|")) SendHousehold(net, action.Substring(8));   // a file, not a line: we send it ourselves
-                            else if (control) { Protocol.Write(net, MessageType.Control, action.Substring(2)); Log("To the server: " + action.Substring(2)); }
+                            else if (control) { Protocol.Write(net, MessageType.Control, action.Substring(2)); if (!IsSyncLine(action.Substring(2))) Log("To the server: " + action.Substring(2)); }
                             else
                             {
                                 Protocol.Write(net, MessageType.Action, action);
@@ -411,7 +411,7 @@ namespace TS3CoOp.Bridge
                     {
                         // From the server for our mod (HOLD, ASK, SAVE, LOAD, HOUSEHOLD...). The mod reads them from its inbox, like interactions.
                         string control = Encoding.ASCII.GetString(payload);
-                        Log("From the server: " + control);
+                        if (!IsSyncLine(control)) Log("From the server: " + control);   // live sync lines: too many to log
                         if (control.StartsWith("END|")) EndSession(control.Substring(4));
                         else actionInbox.Enqueue("C|" + control);
                     }
@@ -585,6 +585,12 @@ namespace TS3CoOp.Bridge
         }
 
         // A line that stays: the real time (to the millisecond), then the text.
+        // Live world sync lines (S state, H fingerprint, R repair): several a second, so they stay out of the log.
+        static bool IsSyncLine(string control)
+        {
+            return control.StartsWith("S|") || control.StartsWith("H|") || control.StartsWith("R|");
+        }
+
         static void Log(string text)
         {
             Console.WriteLine("\n" + DateTime.Now.ToString("HH:mm:ss.fff") + "  " + text);
